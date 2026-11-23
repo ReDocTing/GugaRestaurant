@@ -138,11 +138,21 @@ class App:
 
         body = tk.Frame(r, bg=C_BG)
         body.pack(fill="both", expand=True, padx=20, pady=(0, 6))
-        left = tk.Frame(body, bg=C_BG, width=330)
+        # 显示缩放（125%、150%…）下字会变大：左栏宽度和换行宽度跟着放大，左栏高度按内容撑开窗口。
+        # 以前左栏固定 330 像素且不按内容撑高，别人电脑 125% 缩放时字换行变多，「开始挂机」按钮被挤没了
+        sc = max(1.0, float(self.root.tk.call("tk", "scaling")) / (96 / 72))
+        left = tk.Frame(body, bg=C_BG)
         left.pack(side="left", fill="y")
-        left.pack_propagate(False)
+        tk.Frame(left, bg=C_BG, width=int(330 * sc), height=1).pack(side="top")  # 撑住左栏宽度
         rightc = tk.Frame(body, bg=C_BG)
         rightc.pack(side="left", fill="both", expand=True, padx=(14, 0))
+
+        # ---- 左：按钮（先占位：空间不够时先压缩上面的卡片，按钮永远看得到） ----
+        self.stop_btn = FlatButton(left, "■   停止", self.stop, C_BG, C_RED, "#2a1717", 12, pady=8,
+                                   highlightthickness=1, highlightbackground=C_RED)
+        self.stop_btn.pack(side="bottom", fill="x")
+        self.start_btn = FlatButton(left, "▶   开始挂机", self.start, C_ACCENT, "#1a1205", C_ACCENT2, 14, pady=12)
+        self.start_btn.pack(side="bottom", fill="x", pady=(14, 8))
 
         # ---- 左：开始前 ----
         chk = Card(left, "开始前准备")
@@ -153,7 +163,7 @@ class App:
             row = tk.Frame(chk.body, bg=C_CARD)
             row.pack(fill="x", pady=3)
             tk.Label(row, text=str(i), bg=C_CARD2, fg=C_ACCENT, font=f(9, True), width=2).pack(side="left")
-            tk.Label(row, text=t, bg=C_CARD, fg=C_TEXT, font=f(9), anchor="w", wraplength=260, justify="left").pack(side="left", padx=8)
+            tk.Label(row, text=t, bg=C_CARD, fg=C_TEXT, font=f(9), anchor="w", wraplength=int(260 * sc), justify="left").pack(side="left", padx=8)
         det = tk.Frame(chk.body, bg=C_CARD2)
         det.pack(fill="x", pady=(8, 0))
         self.game_lbl = tk.Label(det, text="● 正在找游戏窗口…", bg=C_CARD2, fg=C_MUTED, font=f(9, True), anchor="w")
@@ -195,13 +205,6 @@ class App:
         tip.pack(fill="x", pady=(12, 0))
         for t in ("开始后程序窗口会自动退到游戏后面", "每局结算后自动走回吧台开下一局"):
             tk.Label(tip.body, text="·  " + t, bg=C_CARD, fg=C_MUTED, font=f(9), anchor="w").pack(fill="x", pady=1)
-
-        # ---- 左：按钮 ----
-        self.stop_btn = FlatButton(left, "■   停止", self.stop, C_BG, C_RED, "#2a1717", 12, pady=8,
-                                   highlightthickness=1, highlightbackground=C_RED)
-        self.stop_btn.pack(side="bottom", fill="x")
-        self.start_btn = FlatButton(left, "▶   开始挂机", self.start, C_ACCENT, "#1a1205", C_ACCENT2, 14, pady=12)
-        self.start_btn.pack(side="bottom", fill="x", pady=(14, 8))
 
         # ---- 右：数据 ----
         tiles = tk.Frame(rightc, bg=C_BG)
