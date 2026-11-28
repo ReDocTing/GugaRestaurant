@@ -9,3 +9,6 @@ onnxruntime==1.19.2
 
 # 只有打包 exe 时需要
 pyinstaller==6.22.3
+
+# 可选：想用 MaaEnd 回吧台时需要（MaaEnd 本身要自己另外下载安装，本项目不包含）
+maafw==5.14.3

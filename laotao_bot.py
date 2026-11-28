@@ -2973,6 +2973,12 @@ class Navigator:
         self.g.abort_walk = False
         rec = {"t": time.strftime("%H:%M:%S"), "n": n, "mode": "auto"}
         t0 = time.time()
+        if (self.cfg.get("fw_check_before_go", True) and not getattr(self, "_firing", False)
+                and time.time() - self.last_fireworks > 15 and self.g.fireworks_ready()):
+            # v106（用户 11-26）：满堂彩攒满就最优先回去开。横幅在送完那一下之后才弹出来，主循环刚查过没看到，
+            # 走路时又不查（怕打断横走记账）：01:02:18 送完 1 号桌满了，01:02:20 出发时横幅已亮，还是先去了 3 号桌
+            self.log(f"满堂彩已攒满：不去 {n} 号桌，先回去开")
+            raise FireworksReady()
         self.wn_close_panels()  # 做菜/饮品台面板没关上时按键会被吃掉，横走记账就乱了
         if self.at_table == n and getattr(self, "wn_at", None) == f"T{n}":
             return True
@@ -4591,6 +4597,10 @@ class Navigator:
                 self.log(f"{n} 号桌其实是 {dish[1]} 号老饕，不压了")
             d = our_dish(self.cfg["our_dish"])
             self.dish_good[n] = bool(d) and dish_cond_ok(dish[3], d)
+            if not self.dish_good[n] and any(k in dish[2] for k in self.cfg.get("dish_ok_lines", ["不花哨"])):
+                # v107（用户 11-26）：1 号老饕「我要不花哨且管饱的碳水！」送界龙肉卷不会断连击（点单表里把界龙肉卷列成不行是错的）。
+                # 01:24:59 这句被压到满堂彩后才送，等了 113 秒、占着 1 号桌
+                self.dish_good[n] = True
             if self.dish_good[n]:
                 self.log(f"{n} 号桌：{self.cfg['our_dish']}正合他的点菜要求")
             # 只有点两份甜品（顶部是两个菜位、没有饮品位）的才压着：点了饮品的，饮品送对就算成功，照常送
@@ -5202,13 +5212,22 @@ class Navigator:
             else:
                 return
 
+    def maa_ok(self):
+        """v108：开了「用 MaaEnd」、MaaEnd 文件夹也对，才用它（不对就用自己的老办法，不报错）"""
+        if not self.cfg.get("use_maaend", True):
+            return False
+        return maaend_available(self.cfg.get("maaend_dir") or None)
+
+    def maa_run(self, args, timeout=240):
+        return maaend_run(args, timeout=timeout, maaend_dir=self.cfg.get("maaend_dir") or None)
+
     def _teleport_home_maa(self):
         self.dismiss_daily_popup()
         if self.end_stale_round():
             return False  # v60：原来还在营业里：已结束那一局，让上层重新找「开始经营」
-        if self.cfg.get("use_maaend", True) and os.path.exists(os.path.join(BASE_DIR, "maaend_bridge.py")):
+        if self.maa_ok():
             self.log("用 MaaEnd 回吧台")
-            r = maaend_run(["home"], timeout=300)
+            r = self.maa_run(["home"], timeout=300)
             self.log(f"MaaEnd：{r}")
             try:
                 self._last_maa_loc = json.loads(r).get("detail") or {}
@@ -5450,7 +5469,7 @@ class Navigator:
         """开店前（还有小地图）用 MaaEnd 测镜头朝向，转到正对吧台（88°）。营业时镜头沿用这个朝向，
         开局歪了十几度时画面横线读数会被当成读错、不纠正，沿吧台就会滑错方向"""
         for _ in range(3):
-            r = maaend_run(["locate"], timeout=60)
+            r = self.maa_run(["locate"], timeout=60)
             try:
                 cam = json.loads(r).get("detail", {}).get("camRot")
             except Exception:
@@ -5486,7 +5505,7 @@ class Navigator:
         每 0.25 秒截一张图，看现在在哪个画面就做哪一步；同一个按钮连续两次都在同一位置（出场动画结束了）就马上点，
         点了没反应会再点，从中间某一步开始也能接着走"""
         mode = self.cfg["business_mode"]
-        if self.cfg.get("use_maaend", True) and self.g.find_ui("ui_prompt_open", 0.8):
+        if self.maa_ok() and self.g.find_ui("ui_prompt_open", 0.8):
             self.align_camera_maaend()
         btn_mode = "ui_btn_formal" if mode == "正式经营" else "ui_btn_try"
         end = time.time() + self.cfg["start_timeout"]
@@ -5584,7 +5603,7 @@ class Navigator:
                     searched = False
                     continue
                 self.log("没看到「开始经营」提示：重新用 MaaEnd 回吧台")
-                if self.teleport_home() and self.cfg.get("use_maaend", True):
+                if self.teleport_home() and self.maa_ok():
                     self.align_camera_maaend()
                 end = max(end, time.time() + 30)
                 continue
@@ -5647,15 +5666,21 @@ class Navigator:
             if not self.g.has_prompt("p_drink"):
                 self.anchor()
         left0 = self.g.time_left()
-        if (self.g.fireworks_ready() and not self.closed and time.time() - self.last_cook > 10
-                and (left0 is None or left0 >= self.cfg["fw_min_left"] + 12 or self.cfg.get("fast_end_cook", True))):
-                # v32：按 R 前这次补满不再按在途判断跳过（v31 跳过后加速期间取菜 0~1 份，只送了 11 桌）
-            # 时间够（按 R 时还能剩 1 分钟以上）才先补厨房；不够就直接按 R。
+        want_fill = (not self.closed and time.time() - self.last_cook > 10
+                     and (left0 is None or left0 >= self.cfg["fw_min_left"] + 12 or self.cfg.get("fast_end_cook", True)))
+        # v106（用户 11-26）：满堂彩攒满了，回到饮品台第一件事就是按 R，补厨房放到按 R 之后（以前先做菜 8~9 秒再按 R）
+        r_first = self.cfg.get("fire_r_first", True)
+
+        def fill_kitchen():
+            # v32：按 R 前后这次补满不按在途判断跳过（v31 跳过后加速期间取菜 0~1 份，只送了 11 桌）
             # 加速期间不再开料理界面（开过就容易走丢），所以这一次把三个厨房的空位全部填满
             self._cook(read_panel=True, fill=True,
                        card=self.cfg["anchor_dish_card"] if self.cfg.get("fast_end_cook", True) else None)
             self._final_filled = True
             self.g.close_quit_dialog()
+
+        if want_fill and not r_first and self.g.fireworks_ready():
+            fill_kitchen()
         if self.g.fireworks_ready():
             left = self.g.time_left()
             self.g.press("r")
@@ -5672,6 +5697,11 @@ class Navigator:
                 self.set_origin()  # 就站在饮品台：坐标原点不变，加速后从这里算
             else:
                 self.pos = None
+            if want_fill and r_first:
+                t_c = time.time()
+                fill_kitchen()  # 站在饮品台原地做菜，不走动：坐标原点不变
+                self.last_cook = time.time()
+                self.log(f"按 R 之后补满厨房（{time.time() - t_c:.1f} 秒）")
         self._firing = False
         self.last_fireworks = time.time()
 
@@ -6035,17 +6065,46 @@ class _NotInHall(Exception):
     """MaaEnd 定位到人不在餐馆大厅（在外面大地图上）"""
 
 
-def maaend_run(args, timeout=240):
-    """用 MaaEnd 执行一条命令（子进程，沿用当前的管理员权限），返回它打印的结果行"""
+MAAEND_DIR_DEFAULT = r"E:\MaaEnd_dl\MaaEnd"  # 作者电脑上 MaaEnd 的位置（和 maaend_bridge.py 里的默认一样）
+
+
+def maaend_check_dir(d):
+    """v108：MaaEnd 文件夹缺了哪些必需的东西（空列表 = 没问题）"""
+    need = (os.path.join("maafw", "MaaFramework.dll"), os.path.join("agent", "go-service.exe"),
+            os.path.join("agent", "cpp-algo.exe"), "resource")
+    if not d or not os.path.isdir(d):
+        return ["文件夹不存在"]
+    return [x for x in need if not os.path.exists(os.path.join(d, x))]
+
+
+def maaend_available(maaend_dir=None):
+    """v108：能不能用 MaaEnd：桥在（打包的 exe 里自带）、MaaEnd 文件夹对。
+    maaend_dir 没给：用环境变量 MAAEND_DIR，再没有就是桥里写的作者电脑默认位置"""
+    if not getattr(sys, "frozen", False) and not os.path.exists(os.path.join(BASE_DIR, "maaend_bridge.py")):
+        return False
+    d = maaend_dir or os.environ.get("MAAEND_DIR") or MAAEND_DIR_DEFAULT
+    return not maaend_check_dir(d)  # 别人电脑上没有这个默认位置：没选文件夹就是不可用
+
+
+def maaend_run(args, timeout=240, maaend_dir=None):
+    """用 MaaEnd 执行一条命令（子进程，沿用当前的管理员权限），返回它打印的结果行。
+    v108：maaend_dir = 用户选的 MaaEnd 文件夹；打包后的 exe 没有单独的 Python，用自己带 --maaend-bridge 跑桥"""
     import subprocess
-    script = os.path.join(BASE_DIR, "maaend_bridge.py")
-    py = sys.executable.replace("pythonw.exe", "python.exe")
+    if getattr(sys, "frozen", False):
+        cmdline = [sys.executable, "--maaend-bridge"]
+    else:
+        cmdline = [sys.executable.replace("pythonw.exe", "python.exe"), os.path.join(BASE_DIR, "maaend_bridge.py")]
     # v99：以前用 subprocess.run 一直等到 MaaEnd 跑完（最长 5 分钟），期间不看停止信号——
     # 11-15 17:30 用户按了停止，MaaEnd 还在传送/走路，继续抢鼠标。现在每 0.2 秒查一次，要停就把它连同两个辅助程序一起关掉
     import tempfile
     out_f = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="ignore")
     err_f = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="ignore")
-    proc = subprocess.Popen([py, script] + list(args), stdout=out_f, stderr=err_f, cwd=BASE_DIR,
+    fd, res_path = tempfile.mkstemp(prefix="maaend_", suffix=".txt")
+    os.close(fd)
+    env = dict(os.environ, MAAEND_OUT=res_path)
+    if maaend_dir:
+        env["MAAEND_DIR"] = maaend_dir
+    proc = subprocess.Popen(cmdline + list(args), stdout=out_f, stderr=err_f, cwd=BASE_DIR, env=env,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     def kill_tree():
@@ -6080,7 +6139,13 @@ def maaend_run(args, timeout=240):
     finally:
         out_f.close()
         err_f.close()
-    lines = [l for l in (out or "").splitlines() if l.startswith("{")]
+        try:
+            with open(res_path, encoding="utf-8", errors="ignore") as f:
+                res_txt = f.read()
+            os.remove(res_path)
+        except OSError:
+            res_txt = ""
+    lines = [l for l in (out or "").splitlines() + res_txt.splitlines() if l.startswith("{")]
     return lines[-1] if lines else ("MaaEnd 没有结果：" + (err or "")[-400:])
 
 

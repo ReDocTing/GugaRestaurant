@@ -1,5 +1,12 @@
 """咕嘎餐馆 V2.1 —— 缘缘庄「食有老饕」全自动经营（发布版界面）
 核心逻辑在 laotao_bot.py（识别、走位、接待、上菜、做菜、满堂彩、结算），这里只是给使用者的界面。"""
+import sys
+
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--maaend-bridge":
+    # 打包后的 exe 没有单独的 Python：机器人要用 MaaEnd 时，用「咕嘎餐馆.exe --maaend-bridge 命令」再开一个自己来跑桥
+    import maaend_bridge
+    sys.exit(maaend_bridge.main(sys.argv[2:]))
+
 import os
 import csv
 import datetime
@@ -200,6 +207,24 @@ class App:
             self.mode_btns[m] = b
         self._set_mode(self.mode.get())
 
+        # MaaEnd 回吧台（可选）：用户自己装 MaaEnd，这里选文件夹、打开开关
+        mx = tk.Frame(st.body, bg=C_CARD)
+        mx.pack(fill="x", pady=(10, 0))
+        tk.Label(mx, text="MaaEnd", bg=C_CARD, fg=C_TEXT, font=f(10)).pack(side="left")
+        seg2 = tk.Frame(mx, bg=C_LINE)
+        seg2.pack(side="left", padx=(8, 0))
+        self.maa_btns = {}
+        for v, t in ((False, "关"), (True, "开")):
+            b = FlatButton(seg2, t, lambda v=v: self._set_maa(v), C_CARD2, C_MUTED, C_LINE, 10, True, padx=10, pady=2)
+            b.pack(side="left", padx=1, pady=1)
+            self.maa_btns[v] = b
+        FlatButton(mx, "选择文件夹", self._pick_maa_dir, C_CARD2, C_MUTED, C_LINE, 9, False,
+                   padx=8, pady=3).pack(side="right")
+        self.maa_lbl = tk.Label(st.body, text="", bg=C_CARD, fg=C_MUTED, font=f(8), anchor="w", justify="left",
+                                wraplength=int(290 * sc))
+        self.maa_lbl.pack(fill="x", pady=(4, 0))
+        self._set_maa(bool(self.cfg.get("use_maaend", False)), quiet=True)
+
         # ---- 左：小贴士 ----
         tip = Card(left, "小贴士")
         tip.pack(fill="x", pady=(12, 0))
@@ -336,6 +361,62 @@ class App:
                 b.set_colors(C_ACCENT, C_ACCENT2, "#1a1205")
             else:
                 b.set_colors(C_CARD2, C_LINE, C_MUTED)
+
+    def _maa_dir_ok(self, d):
+        return bool(d) and not core.maaend_check_dir(d)
+
+    def _set_maa(self, on, quiet=False):
+        """MaaEnd 开关：打开时要有一个对的 MaaEnd 文件夹，没有就先让用户选"""
+        d = self.cfg.get("maaend_dir") or ""
+        if on and not self._maa_dir_ok(d):
+            if quiet:
+                on = False  # 配置里开着但文件夹不对（被删了/挪了）：当作关
+            else:
+                d = self._pick_maa_dir(turn_on=False)
+                on = self._maa_dir_ok(d)
+        self.cfg["use_maaend"] = on
+        if not quiet:
+            save_config(self.cfg)
+        for k, b in self.maa_btns.items():
+            if k == on:
+                b.set_colors(C_ACCENT if on else C_LINE, C_ACCENT2 if on else C_LINE, "#1a1205" if on else C_TEXT)
+            else:
+                b.set_colors(C_CARD2, C_LINE, C_MUTED)
+        self._show_maa()
+
+    def _show_maa(self):
+        d = self.cfg.get("maaend_dir") or ""
+        if not d:
+            txt, col = "可选：装了 MaaEnd 就选它的文件夹再打开，\n回吧台更稳；不装也能正常用", C_MUTED
+        elif not self._maa_dir_ok(d):
+            txt, col = f"这个文件夹不是 MaaEnd，请重新选：\n{d}", C_RED
+        elif self.cfg.get("use_maaend"):
+            txt, col = f"✓ 已开启：回吧台、开店前校准视角用 MaaEnd\n{d}", C_GREEN
+        else:
+            txt, col = f"已选好文件夹，打开开关才会用：\n{d}", C_MUTED
+        self.maa_lbl.configure(text=txt, fg=col)
+
+    def _pick_maa_dir(self, turn_on=True):
+        """选 MaaEnd 文件夹（MaaEnd.exe 所在的那一层）；选对了自动打开开关，选错了提示缺什么"""
+        from tkinter import filedialog
+        start = self.cfg.get("maaend_dir") or os.path.expanduser("~")
+        d = filedialog.askdirectory(parent=self.root, title="选择 MaaEnd 文件夹（MaaEnd.exe 所在的文件夹）",
+                                    initialdir=start if os.path.isdir(start) else None)
+        if not d:
+            return self.cfg.get("maaend_dir") or ""
+        d = os.path.normpath(d)
+        miss = core.maaend_check_dir(d)
+        if miss:
+            self.maa_lbl.configure(text="选的不是 MaaEnd 的文件夹（里面没有 maafw、agent）\n"
+                                        "请选 MaaEnd.exe 所在的那一层", fg=C_RED)
+            return self.cfg.get("maaend_dir") or ""
+        self.cfg["maaend_dir"] = d
+        save_config(self.cfg)
+        if turn_on:
+            self._set_maa(True)
+        else:
+            self._show_maa()
+        return d
 
     # ================= 运行 =================
     def start(self):

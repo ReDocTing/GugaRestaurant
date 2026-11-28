@@ -62,6 +62,21 @@ The program was built around the author's setup. With a different one it may mis
 - Assist role (协助职责): an operator with 结账 (checkout) / 上饮品 (serve drinks) / 上菜 (serve dishes); quality control (品质把控) gives +8% chance of premium dishes (珍馐) in all kitchens.
 - Kitchen operators affect cooking speed and the premium-dish chance. Other operators work too, with different revenue; but every kitchen needs **at least one operator** or the round can't start.
 
+## Optional: use MaaEnd to get back to the counter
+
+Not required. The program returns to the counter on its own (opens the map, teleports to the restaurant door, and walks back along a fixed route). If you have [MaaEnd](https://github.com/MaaEnd/MaaEnd) installed, it can handle these two jobs instead, which is a bit more reliable:
+
+- Before opening, read the minimap to measure the camera heading and turn to face the counter exactly
+- Between rounds, locate itself on the minimap and pathfind back to the counter
+
+**How to turn it on:**
+
+1. Download and install MaaEnd yourself (it's not included in this project; tested with v2.35.0).
+2. In Guga Restaurant's 「运行设置」 (Run settings), click **选择文件夹** (Choose folder) and pick the folder that contains `MaaEnd.exe`.
+3. Switch **MaaEnd** to 「开」 (On). A green 「✓ 已开启」 line means it's ready.
+
+If MaaEnd isn't set up properly, the folder is wrong, or it fails to reach the counter, the program falls back to its own method automatically. If a major MaaEnd update breaks it, just switch it off.
+
 ## What's new in V2.1
 
 - Faster dish pickup: about 3.1 → 2.0 s for one dish, 4.8 → 2.3 s for two
@@ -73,6 +88,8 @@ The program was built around the author's setup. With a different one it may mis
 - After the full-house bonus, it keeps one tea and one fruit drink in hand when restocking; tables whose request was read get what they asked for first
 - After the full-house bonus ends, if no table is waiting for food and a new guest is on the way, it goes straight to the guest when holding at least one dish and one drink, instead of restocking first
 - In regular business mode, it stops with a message when customer supply runs out (about 60 per round) instead of retrying over and over
+- Fixed: with Windows display scaling at 125% / 150%, the 「开始挂机」 (Start) button got squeezed out of the window
+- Optional MaaEnd support for getting back to the counter: pick the MaaEnd folder in the UI and switch it on (works fine without it)
 
 ## Run from source
 
@@ -104,6 +121,7 @@ This creates `dist\咕嘎餐馆_V2.1\` (the exe plus the images and data it need
 | `guga_app.py` | User interface (tkinter): start/stop, live table status, recent rounds, statistics |
 | `laotao_bot.py` | Core logic: screen recognition, navigation, receiving guests, reading orders, cooking, serving, full-house bonus, settlement. Running it directly opens a developer UI with debug controls |
 | `hall_locator.py` | Works out where you are in the hall from the picture (ORB feature matching against reference images in `test_channel/survey`) |
+| `maaend_bridge.py` | Calls the user's own MaaEnd install (minimap positioning, pathfinding back to the counter); in the packaged build the exe runs it itself |
 | `record_file.py` | Reads and writes `对局记录.csv`; still works after the file has been edited and re-saved in Excel / WPS with a different encoding or format |
 | `laotao_config.json` | All parameters (walk durations, wait times, number of drinks, etc.) |
 | `picture_laotao/` | Template images for recognition (F prompts, UI buttons, dish icons, etc.) and the UI avatar |
@@ -135,6 +153,6 @@ Running `python laotao_bot.py` directly opens the developer UI, where you can mo
 
 ## Notes
 
-- `laotao_bot.py` contains an optional MaaEnd-based "return to counter" feature (`use_maaend`). MaaEnd is **not included** in this repository; the feature is off by default and isn't needed.
+- MaaEnd support is optional (see "Optional: use MaaEnd to get back to the counter" above). MaaEnd (AGPL-3.0) is **not included** in this repository; users install it themselves and point the program at its folder. The MaaFramework Python binding `maafw` it needs is an optional entry in requirements.txt.
 - Game screenshots and icons used for recognition are copyrighted by the game's developer and are used only for recognition.
 - For learning and personal use only. Use at your own risk.
