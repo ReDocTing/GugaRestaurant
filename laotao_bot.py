@@ -121,12 +121,38 @@ def drink_cond_ok(cond, tag):
 _OCR = None
 
 
+def usable_cpus():
+    """本进程能用的逻辑处理器个数（按 CPU 亲和性算，没限制就是全部）"""
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        pm, sm = ctypes.c_size_t(), ctypes.c_size_t()
+        k32.GetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)]
+        if k32.GetProcessAffinityMask(ctypes.c_void_p(k32.GetCurrentProcess()), ctypes.byref(pm), ctypes.byref(sm)):
+            n = bin(pm.value).count("1")
+            if n:
+                return n
+    except Exception:
+        pass
+    return os.cpu_count() or 4
+
+
+def compute_threads():
+    """v109：文字识别、图像匹配用几个线程。16 个逻辑处理器以上返回 None（不限制，和以前一样）；
+    以下最多用一半，留一半给游戏（文字识别默认把所有核心占满，小电脑上游戏会卡死甚至闪退）"""
+    n = usable_cpus()
+    if n >= 16:
+        return None
+    return max(1, n // 2)
+
+
 def get_ocr():
     """文字识别（RapidOCR），第一次用时才加载，读谜语和看打烊共用一个"""
     global _OCR
     if _OCR is None:
         from rapidocr_onnxruntime import RapidOCR
-        _OCR = RapidOCR()
+        t = compute_threads()
+        _OCR = RapidOCR() if t is None else RapidOCR(intra_op_num_threads=t, inter_op_num_threads=1)
     return _OCR
 
 
@@ -222,7 +248,7 @@ GAME_TITLE = "Endfield"
 AVOID_CPUS_DEFAULT = []  # 发布版：不限制 CPU 核心
 
 
-def full_speed(log_path=None):
+def full_speed(log_path=None, priority=0x8000):
     """v101：本进程不要被 Windows 降速。
     计划任务启动的程序默认「低于正常」优先级，Windows 11 在平衡电源方案下会把窗口被挡住/在后台的低优先级程序
     放进「效率模式」（EcoQoS），只给小核、压低频率。实测读一次点单从 0.85 秒变成 3.5 秒（11-21 接待后要等 4.5 秒、
@@ -236,7 +262,7 @@ def full_speed(log_path=None):
         k32.GetPriorityClass.argtypes = [ctypes.c_void_p]
         h = k32.GetCurrentProcess()
         before = k32.GetPriorityClass(h)
-        k32.SetPriorityClass(h, 0x8000)  # ABOVE_NORMAL_PRIORITY_CLASS
+        k32.SetPriorityClass(h, priority)  # 默认 ABOVE_NORMAL；用户版传 NORMAL（0x20），不和游戏抢 CPU
         msgs.append(f"优先级 {before:#x}→{k32.GetPriorityClass(h):#x}")
 
         class _PPT(ctypes.Structure):
@@ -3240,7 +3266,8 @@ class Navigator:
         面朝吧台时一般 35 以上（多数 80~800），镜头转反了（对着门口、屏风）只有 10~26"""
         if not hasattr(self, "_face_refs"):
             import glob
-            cv2.setNumThreads(8)
+            t = compute_threads()
+            cv2.setNumThreads(8 if t is None else t)  # v109：小电脑上留一半核心给游戏
             self._face_orb = cv2.ORB_create(1000)
             self._face_bf = cv2.BFMatcher(cv2.NORM_HAMMING)
             try:

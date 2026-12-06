@@ -90,6 +90,7 @@ If MaaEnd isn't set up properly, the folder is wrong, or it fails to reach the c
 - In regular business mode, it stops with a message when customer supply runs out (about 60 per round) instead of retrying over and over
 - Fixed: with Windows display scaling at 125% / 150%, the 「开始挂机」 (Start) button got squeezed out of the window
 - Optional MaaEnd support for getting back to the counter: pick the MaaEnd folder in the UI and switch it on (works fine without it)
+- Fixed: on PCs with fewer cores, the program could max out the CPU (for example at the drink station) and make the game freeze or crash. It now runs at the same (normal) priority as the game, and on PCs with fewer than 16 threads, text recognition and image matching use at most half the cores
 
 ## Run from source
 

@@ -643,7 +643,12 @@ class App:
 if __name__ == "__main__":
     import sys
     core.avoid_bad_cpus()
-    core.full_speed()  # 不让 Windows 把程序放进效率模式（窗口在游戏后面时会被降速，识别慢好几倍）
+    # 不让 Windows 把程序放进效率模式（窗口在游戏后面时会被降速，识别慢好几倍）；
+    # 优先级用「正常」，和游戏一样，不抢游戏的 CPU（「高于正常」在核心少的电脑上会让游戏卡死、闪退）
+    core.full_speed(priority=0x20)
+    _t = core.compute_threads()
+    if _t:
+        core.cv2.setNumThreads(_t)  # 小电脑：图像匹配最多用一半核心，留一半给游戏
     app = App()
     # 命令行：--pos X,Y 指定窗口位置；--autostart N 打开 4 秒后自动开始 N 局（录视频/计划任务用）
     if "--pos" in sys.argv:
