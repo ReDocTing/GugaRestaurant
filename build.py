@@ -46,7 +46,7 @@ def main():
     for d in ("picture_laotao", "menu"):
         shutil.copytree(d, os.path.join(OUT, d))
     os.makedirs(os.path.join(OUT, "test_channel"))
-    for d in ("nodes", "survey", "places_clean"):
+    for d in ("nodes", "places_clean"):
         shutil.copytree(os.path.join("test_channel", d), os.path.join(OUT, "test_channel", d))
     shutil.copy(os.path.join("test_channel", "wang_params.json"), os.path.join(OUT, "test_channel"))
     for f in ("laotao_config.json", "使用说明.txt", "LICENSE"):

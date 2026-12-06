@@ -90,6 +90,7 @@ If MaaEnd isn't set up properly, the folder is wrong, or it fails to reach the c
 - In regular business mode, it stops with a message when customer supply runs out (about 60 per round) instead of retrying over and over
 - Fixed: with Windows display scaling at 125% / 150%, the 「开始挂机」 (Start) button got squeezed out of the window
 - Optional MaaEnd support for getting back to the counter: pick the MaaEnd folder in the UI and switch it on (works fine without it)
+- Slimmer: always uses the 「王」-route navigation; the old navigation and hall-positioning code is removed (800+ fewer lines, user build about 37MB smaller)
 - Fixed: on PCs with fewer cores, the program could max out the CPU (for example at the drink station) and make the game freeze or crash. It now runs at the same (normal) priority as the game, and on PCs with fewer than 16 threads, text recognition and image matching use at most half the cores
 
 ## Run from source
@@ -121,13 +122,13 @@ This creates `dist\咕嘎餐馆_V2.1\` (the exe plus the images and data it need
 |---|---|
 | `guga_app.py` | User interface (tkinter): start/stop, live table status, recent rounds, statistics |
 | `laotao_bot.py` | Core logic: screen recognition, navigation, receiving guests, reading orders, cooking, serving, full-house bonus, settlement. Running it directly opens a developer UI with debug controls |
-| `hall_locator.py` | Works out where you are in the hall from the picture (ORB feature matching against reference images in `test_channel/survey`) |
+| `hall_locator.py` | Screen mask used in recognition: hides the UI areas that change, so only the restaurant's fixed scenery is compared |
 | `maaend_bridge.py` | Calls the user's own MaaEnd install (minimap positioning, pathfinding back to the counter); in the packaged build the exe runs it itself |
 | `record_file.py` | Reads and writes `对局记录.csv`; still works after the file has been edited and re-saved in Excel / WPS with a different encoding or format |
 | `laotao_config.json` | All parameters (walk durations, wait times, number of drinks, etc.) |
 | `picture_laotao/` | Template images for recognition (F prompts, UI buttons, dish icons, etc.) and the UI avatar |
 | `menu/` | Menu and gourmet-guest order rules |
-| `test_channel/nodes`, `survey`, `places_clean` | Reference images for navigation and positioning |
+| `test_channel/nodes`, `places_clean` | Reference images for navigation and the facing check |
 | `test_channel/wang_params.json` | Parameters learned automatically while walking |
 | `build.py` | Builds the user version |
 

@@ -365,7 +365,6 @@ DEFAULT_CONFIG = {
     "yaw_by_ref": True,           # 用参考图（test_channel/survey_wang）的画面平移量算视角歪了几度
     "ref_min_inliers": 60,        # 和参考图至少对上这么多点才信
     "first_dish_x_at_drink": 703, # 站在饮品台前时，第一格（凉糕）在画面里的 x（吧台采样实测）
-    "wang_nav": True,             # 用新寻路（王字节点，用户 11-03 演示）；False = 旧走法
     "anchor_dish": True,          # 开局先做一份糯米凉糕摆在第一格当坐标原点，整局不拿（取菜认图标排除它）
     "anchor_dish_card": "card_liangao_top.png",
     "drink_card": [858, 335],     # 饮品台面板里固定饮品（左上角第一种）的位置
@@ -437,7 +436,6 @@ DEFAULT_CONFIG = {
     "recv_cooldown": 8,
     "urgent_after": 60,
     "recv_urgent_after": 25,      # 客人等接待超过这么多秒，优先去接待           # 接待后超过这么多秒还没送齐的桌，优先去送           # 到桌边没看到接待提示：这桌几秒内先不去
-    "calib_boost": False,         # 开局和满堂彩开启后各在饮品台量一次走路速度，算出加速倍数
     "cook_every": 65,            # 隔几秒开一次料理界面：一道菜 30~35 秒、每个厨房 3 个位置，65 秒后每个厨房约做完 2 道，开一次把空位全部补满
     "fw_min_left": 60,            # 满堂彩要在营业还剩这么多秒以上时开启（整整 1 分钟加速），做不到扣分
     "fw_miss_penalty": 300,       # 本局没开出 1 分钟以上满堂彩的扣分
@@ -844,37 +842,6 @@ class Game:
                 best = (sc, (x0 + loc[0] + t.shape[1] // 2, y0 + loc[1] + t.shape[0] // 2))
         return best[1] if best[0] >= self.cfg["card_threshold"] else None
 
-    def board_free(self):
-        """吧台后面三块厨房看板：每块一排 3 个队列格，空的是灰色空圆圈（模板 slot_empty.png）。
-        只在固定的看板点（中间过道、第一排桌子之间，视角校正过）读：三块看板都完整地在画面上方，
-        1/2/3 号厨房的格子横向大约在 570~710 / 920~1020 / 1220~1380。返回 [1号, 2号, 3号厨房空位数]"""
-        if not hasattr(self, "_slot"):
-            base = imread_gray(os.path.join(PIC_DIR, "slot_empty.png"))
-            self._slot = [base]
-            dim = os.path.join(PIC_DIR, "slot_empty_dim.png")
-            if os.path.exists(dim):
-                self._slot.append(cv2.resize(imread_gray(dim), base.shape[::-1], interpolation=cv2.INTER_AREA))
-        x0, y0 = 480, 170
-        g = cv2.cvtColor(self.frame_full()[y0:400, x0:1550], cv2.COLOR_BGR2GRAY)
-        best = None
-        for sc, tpl in [(sc, tpl) for sc in np.arange(0.85, 1.65, 0.1) for tpl in self._slot]:
-            t = cv2.resize(tpl, None, fx=sc, fy=sc)
-            r = cv2.matchTemplate(g, t, cv2.TM_CCOEFF_NORMED)
-            # 换成以中心为坐标（四周补 -1，免得边缘出假峰）
-            h2, w2 = t.shape[0] // 2, t.shape[1] // 2
-            r = cv2.copyMakeBorder(r, h2, g.shape[0] - r.shape[0] - h2, w2, g.shape[1] - r.shape[1] - w2,
-                                   cv2.BORDER_CONSTANT, value=-1)
-            best = r if best is None else np.maximum(best, r)
-        free = [0, 0, 0]
-        for _ in range(9):
-            _, mx, _, (x, y) = cv2.minMaxLoc(best)
-            if mx < self.cfg["slot_threshold"]:
-                break
-            cv2.circle(best, (x, y), 18, -1, -1)
-            ax = x + x0
-            k = 0 if ax < 800 else (1 if ax < 1150 else 2)
-            free[k] = min(3, free[k] + 1)
-        return free
 
     def kitchen_free(self):
         """料理界面开着时，当前厨房左下角 3 个烹饪队列格子里有几个是空的
@@ -952,20 +919,6 @@ class Game:
                 out.append(None)
         return out
 
-    def dish_icons(self):
-        """面朝吧台时，出餐台上做好的菜会在吧台上方浮出白边圆形图标。返回这些图标的画面 x 坐标（960 宽）"""
-        hsv = cv2.cvtColor(self.frame960(), cv2.COLOR_BGR2HSV)
-        white = ((hsv[..., 1] < 40) & (hsv[..., 2] > 225)).astype(np.uint8) * 255
-        white[:150] = 0
-        white[330:] = 0  # 只看吧台上方那一条
-        xs = []
-        for c in cv2.findContours(white, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
-            x, y, w, h = cv2.boundingRect(c)
-            if 44 <= w <= 95 and 44 <= h <= 95 and 0.8 <= w / h <= 1.25:  # 站得离吧台远一点时圆环只有 49 像素
-                inner = white[y + h // 4:y + 3 * h // 4, x + w // 4:x + 3 * w // 4].mean() / 255
-                if inner < 0.5:  # 是圆环（中间是菜的图案，不是一整块白）
-                    xs.append(x + w // 2)
-        return sorted(xs)
 
     @staticmethod
     def rare_badges(hsv):
@@ -1136,25 +1089,7 @@ class Game:
             return ""
         return "".join(t for _, t, _ in (res or []))
 
-    def drink_prompt_ok(self):
-        """「饮品台」提示是真的：文字里有「饮」，或者是饮品台旁边的取菜提示（两条提示叠在一起时只读得到取菜那条）。
-        模板会误认（满堂彩烟花里、吧台另一头都出过），没文字或读到厨房就不算"""
-        txt = self.prompt_text()
-        return "饮" in txt or ("界龙" in txt and "厨房" not in txt)
 
-    def kitchen_no(self):
-        """F 提示是「厨房几」：认出来返回 1/2/3，认不出返回 None"""
-        x1, y1, x2, y2 = PROMPT_REGION
-        try:
-            res, _ = get_ocr()(self.frame_full()[y1:y2, x1:x2])
-        except Exception:
-            return None
-        for _, t, _ in (res or []):
-            if "厨房" in t:
-                for i, c in enumerate("一二三"):
-                    if c in t.split("厨房", 1)[1]:
-                        return i + 1
-        return None
 
     def combo(self):
         """右侧满堂彩进度（xx/100）和「成功连续上餐 N」。读不到的项返回 None"""
@@ -1680,8 +1615,6 @@ class Navigator:
         dy = (("w" in logical) - ("s" in logical)) * f
         self.pos = [max(0.0, self.pos[0] + dx), max(0.0, self.pos[1] + dy)]
 
-    def _pos_str(self):
-        return "未知" if self.pos is None else f"({self.pos[0]:.2f}, {self.pos[1]:.2f})"
 
     def _lateral_to(self, tx, stop_on=()):
         """横移到 x = tx"""
@@ -1690,44 +1623,6 @@ class Navigator:
             return None
         return self.g.hold(["a" if dx > 0 else "d"], abs(dx), stop_on=stop_on)
 
-    def move_to_row(self, row_y):
-        """按坐标走到某一排：先横移回中间过道，再沿过道前后走到那一排（中途校正视角）"""
-        if self.pos is None:
-            if not self.anchor():
-                return False
-        ax = self.aisle_x()
-        if (self.cfg["repin_between_rows"] and self.pos[1] > 0.5
-                and abs(row_y - self.pos[1]) > 0.3):
-            # 换排：先退回吧台贴住（前后坐标归零），再沿过道走过去。直接在桌子之间斜着走，
-            # 一被长凳/客人半挡住，按时间算的位置就越来越偏（实测会把第 1 排当成第 3 排）
-            self.pin_counter()
-        if self.pos[1] < 0.3 and self.at_drink:
-            # 从饮品台（墙角）出发：先滑一小段离开墙角，校正视角
-            self.at_drink = False
-            self.g.hold(["a"], min(self.cfg["leave_drink"] * self.cfg["lateral_factor"], ax))
-            self._fix_yaw_in_hall()
-        self._lateral_to(ax)
-        dy = row_y - self.pos[1]
-        if self.cfg.get("debug_moves"):
-            self.log(f"  [走路] 去 y={row_y:.2f} 那一排：现在坐标 {self._pos_str()}，过道 x={ax:.2f}")
-        if abs(dy) >= self.cfg["coord_tol"]:
-            key = "w" if dy > 0 else "s"
-            by = self.cfg["board_y"]
-            if key == "w" and self.pos[1] < by - 0.1 and row_y >= by:
-                # 往里走会经过看板点：先走到看板点停下，校正视角，读一次厨房看板
-                self.g.hold(["w"], by - self.pos[1])
-                self._fix_yaw_in_hall()
-                self.read_boards()
-            else:
-                first = min(abs(dy), self.cfg["yaw_walk"])
-                self.g.hold([key], first)
-                self._fix_yaw_in_hall()
-            rest = row_y - self.pos[1]
-            if abs(rest) >= self.cfg["coord_tol"]:
-                self.g.hold(["w" if rest > 0 else "s"], abs(rest))
-        if row_y <= self.cfg["board_y"] + 0.2:
-            self._fix_yaw_in_hall()  # 第一排：横着靠桌之前再校正一次（深处测不准，不转，用看板点校正过的朝向）
-        return True
 
     def pin_counter(self):
         """按住 S 退回吧台并顶住。走得越深退得越久（之前固定 1.5 秒，从第三排退不回来）"""
@@ -1766,10 +1661,7 @@ class Navigator:
 
     def fix_yaw_after_f(self):
         """在桌边按过 F（接待/上菜）后：角色会转向客人、镜头跟着转。人在大厅里时上方吧台带读数可靠，放宽上限转回来"""
-        if self.cfg.get("wang_nav"):
-            return  # 新走法：按 F 后镜头实测不转；回过道时按消失点摆正（旧的横线读数会假报大角度、把镜头转歪）
-        if self.cfg["yaw_after_f"] and self.cfg["facing_counter"] and self.cfg["yaw_fix"] and (self.pos is None or self.pos[1] > 0.5):
-            self.fix_yaw(maxdeg=self.cfg["yaw_max_hall"])
+        return  # 新走法：按 F 后镜头实测不转；回过道时按消失点摆正（旧的横线读数会假报大角度、把镜头转歪）
 
     def _fix_yaw_in_hall(self, place=None):
         if self.cfg["yaw_fix"]:
@@ -1944,10 +1836,6 @@ class Navigator:
             self.log(f"视角歪了 {a}°，转回 {step}°")
             self.g.look(dx=int(-step * k))
 
-    def _slide_to_drink(self):
-        """已经贴住吧台后，只按 D 往右滑到「饮品台」提示出现。
-        不同时按 S：滑过吧台尽头时 S 会把角色带进吧台右下角卡住"""
-        return self.g.hold(["d"], self.cfg["slide_timeout"], stop_on=("p_drink",))
 
     def go_head(self):
         """从桌边沿中间过道直接退回吧台前的过道口（不去饮品台），下一趟从这里出发"""
@@ -1975,73 +1863,10 @@ class Navigator:
         """回到饮品台锚点。回去的路上不认「目标桌」（见 _anchor），回到后恢复，接着去原来要去的桌"""
         target = self.target
         try:
-            return self.wn_anchor() if self.cfg.get("wang_nav") else self._anchor()
+            return self.wn_anchor()
         finally:
             self.target = target
 
-    def _anchor(self):
-        """回到饮品台锚点：贴吧台 -> 沿吧台往右滑到出现「饮品台」提示"""
-        self.g.abort_walk = False  # 路上顺手办完了目标桌会置这个标记（跳过后面的走路），找饮品台不能被它跳过
-        # 回饮品台的路上没有「目标桌」：不然路过刚办完的那桌又看到它的提示，会把退回吧台这一步也中止掉，
-        # 人停在大厅中间，接着把长凳当吧台滑，直接走丢
-        self.target = None
-        self.at_head = False
-        # 记下离饮品台还有多远（坐标 x 就是正常速度横走的秒数），滑到后和实际用时比，查是不是误开了缓慢行走
-        self._slide_exp = self.pos[0] if self.pos is not None else None
-        self.g.close_quit_dialog()
-        self.set_view()
-        if self.g.has_prompt("p_drink") and self.g.drink_prompt_ok():
-            # 已经站在饮品台旁边：不要再往吧台压（饮品台在墙角，一压镜头就被挤歪、人会斜着走出去）
-            self._at("饮品台")
-            self.at_drink = True
-            self.set_origin()
-            return True
-        if (self.pos is not None and self.pos[1] < 0.3 and self.at_table is None
-                and self.where in ("出餐台", "出餐口等待")):
-            # 已经贴着吧台（刚在出餐台取完菜）：直接沿吧台滑回饮品台，不退出去重新定位（省六七秒）
-            seen = self.g.hold(["d"], self.pos[0] * 1.3 + 0.5, stop_on=("p_drink",), unstick=False)
-            if (seen or self.g.has_prompt("p_drink")) and self.g.drink_prompt_ok():
-                self._at("饮品台")
-                self.at_drink = True
-                self.set_origin()
-                return True
-        self.pin_counter()
-        if self.g.has_prompt("p_drink"):
-            self._at("饮品台")
-            self.at_drink = True
-            self.set_origin()
-            return True
-        if self.cfg["facing_counter"]:
-            return self._anchor_along_counter()
-        seen = self._slide_to_drink()
-        if not seen and self.g.visible_signs():
-            # 还能看到桌号牌 = 还在大厅里，只是离饮品台远（比如从 2 号桌那边回来），接着往右滑
-            self.log("还没到饮品台，接着往右滑")
-            # 只多滑一小段：滑过头就会钻进吧台右下角
-            seen = self.g.hold(["d"], self.cfg["slide_more"], stop_on=("p_drink",))
-        if not seen:
-            # 被店员挡住，或者滑过了头卡进吧台右下角：先往上走出角落，再往左回到吧台前，重新贴台再滑
-            self.log("没滑到饮品台，退出来再试")
-            self.g.hold(["w"], 0.6)
-            self.g.hold(["a"], 0.8)
-            time.sleep(0.5)
-            self.depth = 0.6
-            self.pin_counter()
-            seen = self._slide_to_drink()
-        if not seen and self.recover():
-            self.pin_counter()
-            seen = self._slide_to_drink()
-        if not seen:
-            self.log("没找到「饮品台」提示，锚点校正失败")
-            self.g.trace("饮品台失败")
-            self._at("未知")
-            return False
-        self._at("饮品台")
-        self.at_drink = True
-        self.set_origin()
-        self.log("已到饮品台（锚点）")
-        self.g.trace("饮品台")
-        return True
 
     def _biased(self, d, fn):
         """沿吧台横走前把视角往吧台那边偏 counter_bias_deg 度：往饮品台走（逻辑 d = 实际 A）往右偏，往外走往左偏，
@@ -2063,227 +1888,11 @@ class Navigator:
             return self._biased(d, lambda: self.g.hold([d], t * self.cfg["lateral_factor"], stop_on=stop_on, unstick=unstick))
         return self.g.hold(["s", d], t, stop_on=stop_on, unstick=unstick)
 
-    def _check_slow(self, used, what="滑回饮品台"):
-        """沿吧台滑回饮品台用了 used 秒，按坐标本该用 _slide_exp 秒。缓慢行走（Ctrl 切换，MaaEnd 等别的操作可能留着没关）
-        大约慢 1.7 倍：连续两次明显偏慢，就按一次 Ctrl 切回跑步"""
-        exp = getattr(self, "_slide_exp", None)
-        if exp is None or exp < 0.5 or self.g.cur_mult != 1.0:
-            return
-        if used > exp * self.cfg["slow_detect_ratio"] + 0.2:
-            self.slow_hits = getattr(self, "slow_hits", 0) + 1
-            self.log(f"{what}用了 {used:.2f}s，按坐标该用 {exp:.2f}s（偏慢第 {self.slow_hits} 次）")
-            if self.slow_hits >= 2:
-                self.g.focus()
-                pydirectinput.press("ctrl")
-                time.sleep(0.1)
-                self.slow_hits = 0
-                self.log("走得明显比平时慢：多半开着缓慢行走，按 Ctrl 切回跑步")
-        else:
-            self.slow_hits = 0
-        self._slide_exp = None
 
-    def _slide_drinkward(self, t):
-        return self._biased("d", lambda: self._slide_drinkward_raw(t))
 
-    def _slide_drinkward_raw(self, t):
-        """沿吧台往饮品台滑最多 t 秒，「饮品台」或「厨房一」提示出来就停。
-        「厨房二」「厨房三」的提示长得和「厨房一」几乎一样（模板会认错），所以停下后用文字识别确认是几号厨房，
-        不是一号就接着滑（这一段先不看厨房提示，免得在同一个窗口前反复停）"""
-        end = time.time() + t
-        seen = None
-        while time.time() < end:
-            seen = self.g.hold(["d"], end - time.time(), stop_on=("p_drink", "p_kitchen1"), unstick=False)
-            if seen != "p_kitchen1":
-                break
-            k = self.g.kitchen_no()
-            if k in (None, 1):
-                break
-            self.log(f"看到的是「厨房{'一二三'[k - 1]}」，离饮品台还远，接着滑")
-            seen = self.g.hold(["d"], min(0.5, max(0.0, end - time.time())), stop_on=("p_drink",), unstick=False)
-            if seen:
-                break
-        return seen
 
-    def _anchor_by_liangao(self):
-        """贴着吧台、画面里看得到当原点的凉糕：它在第一格（饮品台旁边），站在饮品台前时在画面 x≈first_dish_x_at_drink。
-        按偏差一小步一小步挪（每步后再看一次，满堂彩加速时走得快也不会冲过头），「饮品台」提示一出来就停。返回是否到了"""
-        if not self.cfg.get("anchor_dish"):
-            return False
-        x0 = float(self.cfg["first_dish_x_at_drink"])
-        fast = self.g.boost_active()
-        for _ in range(10):
-            if self.g.has_prompt("p_drink"):
-                return True
-            lgx = self.g.anchor_dish_x()
-            if lgx is None:
-                return False
-            e = lgx - x0
-            # 凉糕在画面左边（e<0）= 人在饮品台右边（出菜那头）：往饮品台走（逻辑 d = 实际 A）；e>0 = 走过了：往回（逻辑 a）
-            key = "d" if e < 40 else "a"
-            t = min(0.6, max(0.08, abs(e) / 370.0)) * (0.6 if fast else 1.0)
-            if abs(e) <= 40:
-                t = 0.1
-            seen = self.g.hold([key], t, stop_on=("p_drink",), unstick=False)
-            if seen:
-                self.log(f"按凉糕位置挪到了饮品台（凉糕原来在 x={lgx}）")
-                return True
-        return self.g.has_prompt("p_drink")
 
-    def _orb_lateral(self):
-        """贴着吧台时用大厅定位量离饮品台的横向距离（大厅坐标 y − 饮品台 y，正数 = 在饮品台右边）。
-        定位不可靠（特征点少、不在吧台前）返回 None"""
-        if not self.cfg["orb_anchor"]:
-            return None
-        try:
-            if not hasattr(self, "_orb"):
-                cv2.setNumThreads(8)
-                import hall_locator
-                self._orb = hall_locator.OrbLocator(os.path.join(BASE_DIR, "test_channel", "survey"))
-            r = self._orb.locate(self.g.frame960())
-        except (cv2.error, ImportError, OSError, ValueError):
-            return None
-        if not r or r[2] < 40 or r[0] < 139.5:
-            return None
-        dy = r[1] - float(self.cfg.get("drink_y", 131.0))
-        self.log(f"贴台定位：y={r[1]:.1f}，离饮品台 {dy:+.1f}（内点 {r[2]}）")
-        return dy
 
-    def _anchor_along_counter(self):
-        """面朝吧台时找饮品台：已经贴住吧台了，只沿着吧台往饮品台那头（左）滑，提示一出现就停。
-        吧台就是边界，贴着它走不会出界；滑到头还没有就往反方向退一段再找一次，不做别的横移"""
-        # 饮品台在吧台尽头的墙角，往那头滑到底会被墙挡住、不会出界；反方向（吧台另一头）滑过头会出吧台进庭院，
-        # 所以只往饮品台方向滑，时长够走完整条吧台；卡住了也不跳（顶着墙角正常）
-        if self.cfg.get("anchor_press_w", True):
-            # 分段滑，每段之间轻点一下 W 贴回吧台：视角歪了也不会斜着滑离吧台、滑进右边的休息区。
-            # 不能一直按着 W：到了墙角会把镜头挤歪
-            seen, left = None, self.cfg["counter_sweep"] * self.cfg["lateral_factor"]
-            while left > 0 and not seen:
-                t = min(1.0, left)
-                seen = self.g.hold(["d"], t, stop_on=("p_drink",), unstick=False)
-                left -= t
-                if not seen and left > 0:
-                    seen = self.g.hold(["w"], 0.12, stop_on=("p_drink",), unstick=False)
-        else:
-            # 先用大厅定位看一眼离饮品台多远（贴着吧台时特征点很多、横向也准）：坐标常常偏了，
-            # 人其实已经在饮品台旁边甚至左边，照旧整段往左滑就会滑过饮品台进凹角
-            seen = "p_drink" if self._anchor_by_liangao() else None
-            pre = self.g.frame960()  # 滑之前的画面：滑到饮品台用了几秒，就知道这里在饮品台右边多远（存作位置样本）
-            dy = None if seen else self._orb_lateral()
-            lat = float(self.cfg["hall_lat_speed"])
-            key = "d"
-            if seen:
-                pass
-            elif dy is None and not self.g.dish_icons() and not self.g.has_prompt("p_kitchen1"):
-                # 定位认不出、画面上方也没有吧台上的菜：多半是半路被桌子/长凳挡住，误以为贴到了吧台
-                # （实测从 4 号桌回来走了 0.8 秒就停，接着把桌子当吧台滑，一路滑丢）。退开、挪一步，再往吧台走到底，重新定位
-                self.log("贴台定位认不出、也没看到吧台上的菜：多半被桌子挡住了，挪开再往吧台走")
-                self.g.hold(["w"], 0.4, unstick=False)
-                self.g.hold(["d"], 0.5, unstick=False)
-                self.g.hold(["s"], 3.0, unstick=False, until_blocked=True)
-                pre = self.g.frame960()
-                dy = self._orb_lateral()
-            if seen:
-                pass  # 已经按凉糕挪到饮品台
-            elif dy is not None and dy < -0.8:
-                # 已经在饮品台左边（凹角那头）：直接往右会被饮品台柜子侧面挡住。先退回大厅一步，往右走过去，再贴回吧台
-                # 注意：吧台最右头的货架和凹角长得很像，定位会把那头也认成「饮品台左边」，所以这里不按定位的距离走，
-                # 只走固定的一小段，再看提示决定往哪边挪（看到「厨房一」= 走过了，往左；什么都没有 = 还在左边，往右）
-                self.g.hold(["w"], 0.6, unstick=False)
-                seen = self.g.hold(["a"], 1.0, stop_on=("p_drink", "p_kitchen1"), unstick=False)
-                if not seen:
-                    seen = self.g.hold(["s"], 1.0, stop_on=("p_drink", "p_kitchen1"), unstick=False, until_blocked=True)
-                key = "d" if seen == "p_kitchen1" or self.g.has_prompt("p_kitchen1") else "a"
-            elif dy is not None:
-                seen = self._slide_drinkward(min(self.cfg["counter_sweep"] * self.cfg["lateral_factor"], dy / lat + 0.2))
-                if seen == "p_drink" and self.cfg["save_places"] and not self.g.boost_active():
-                    self._save_counter(pre, self.g.last_moved)
-                for _ in range(2):
-                    # 滑完还没到：定位常把吧台远端认近了（实测读 +8.7 滑完还差一大截，接着小步找不到就走丢）。再定位，还远就接着滑
-                    if seen:
-                        break
-                    dy2 = self._orb_lateral()
-                    if dy2 is None or dy2 < 1.0:
-                        break
-                    self.log(f"按定位滑完还没到饮品台，离饮品台还有 {dy2:+.1f}，接着滑")
-                    seen = self._slide_drinkward(min(self.cfg["counter_sweep"] * self.cfg["lateral_factor"], dy2 / lat + 0.2))
-            else:
-                # 定位认不出：知道坐标就按坐标估（x 就是正常速度横走的秒数），不知道就最多滑 blind_sweep 秒。
-                # 以前一口气滑 3.55 秒，比从吧台最右头滑过来还长，一定冲过饮品台进凹角
-                exp = getattr(self, "_slide_exp", None)
-                t = min(self.cfg["blind_sweep"], exp * 1.2 + 0.6) if exp is not None else self.cfg["blind_sweep"]
-                seen = self._slide_drinkward(t)
-                dy = 0.0  # 滑完没看到提示也要小步来回找
-            if seen == "p_kitchen1" or (not seen and dy is not None):
-                # 「厨房一」窗口就在饮品台旁边：贴得太近时这里只出「厨房一」提示，一口气滑就会滑过饮品台进凹角。
-                # 按定位滑完还没看到提示也一样：改成小步挪，「饮品台」提示一出来就停
-                # 「厨房一」和饮品台挨着，最多挪一小段（太远会直接挪进凹角）；这边没有就往反方向挪回来找
-                seen = None
-                for k2, steps in ((key, 6), ("a" if key == "d" else "d", 10)):
-                    for _ in range(steps):
-                        if self.g.has_prompt("p_drink"):
-                            seen = "p_drink"
-                            break
-                        seen = self.g.hold([k2], 0.15, stop_on=("p_drink",), unstick=False)
-                        if seen:
-                            break
-                    if seen:
-                        break
-            if seen:
-                self._check_slow(self.g.last_moved)
-        if seen:
-            txt = self.g.prompt_text()
-            # 饮品台旁边常同时有取菜提示（「界龙肉卷」），文字只读到它也照样算到了；读到厨房或什么字都没有才算认错
-            if "饮" not in txt and not ("界龙" in txt and "厨房" not in txt):
-                # 「饮品台」模板在吧台另一头也会误认（实测离饮品台 -4.8 处认成到了，饮品台面板打不开）：文字对不上就不算
-                self.log(f"「饮品台」提示认错了（实际是「{txt}」），不算到了")
-                seen = None
-        if seen:
-            self._at("饮品台")
-            self.at_drink = True
-            self.set_origin()
-            self.anchor_fails = 0
-            self.log("已到饮品台（锚点）")
-            self.g.trace("饮品台")
-            return True
-        self.log("沿吧台滑到头也没看到「饮品台」提示")
-        # 多半是滑过了头（饮品台被店员挡住没出提示，或视角歪了斜着滑过去）：先原路往回滑一段找
-        back = float(self.cfg.get("counter_back", 1.5))
-        if back > 0 and self.g.hold(["a"], back, stop_on=("p_drink",), unstick=False):
-            self._at("饮品台")
-            self.at_drink = True
-            self.set_origin()
-            self.anchor_fails = 0
-            self.log("往回滑找到了饮品台（锚点）")
-            return True
-        if not getattr(self, "_retracing", False):
-            # 可能没贴到吧台（被桌子/客人挡住）：校正视角，按最远的距离往吧台走到顶住，再滑一次
-            self._retracing = True
-            try:
-                self.ensure_facing()  # 已经出问题了才查朝向（镜头转反了的话先转回来）
-                if self.orb_recover():
-                    return True
-                self._fix_yaw_in_hall()
-                self.pos = None
-                self.depth = 3.0
-                self.pin_counter()
-                ok = self._anchor_along_counter()
-            finally:
-                self._retracing = False
-            if ok:
-                return True
-            # 重试也失败：算一次「找不到饮品台」，连续 lost_after 次就放弃这一局
-            self.anchor_fails += 1
-            if self.anchor_fails >= int(self.cfg["lost_after"]) and self.g.watch_over:
-                self.maybe_lost()
-            return False
-        self.log("没找到「饮品台」提示，锚点校正失败")
-        self.g.trace("饮品台失败")
-        self._at("未知")
-        if not getattr(self, "_retracing", False):
-            self.anchor_fails += 1
-            if self.anchor_fails >= int(self.cfg["lost_after"]) and self.g.watch_over:
-                self.maybe_lost()
-        return False
 
     def survey_biz(self, rounds=1):
         """营业时采一套干净的位置样本（test_channel/places_clean）：不接待、不按 F（镜头不会被带歪），
@@ -3365,139 +2974,8 @@ class Navigator:
             self.g.look(dx=int(back * k))
         self.log(f"朝向检查：四个方向都对不上（最好 {best[0]}），转回原来的方向")
 
-    def measure_speed(self, label):
-        """站在饮品台：往餐厅里直走 1 秒，用大厅定位量走了多远（x 变小多少），再原路退回贴台。
-        开局量一次平时的速度，满堂彩开启后再量一次，两者之比就是加速倍数（boost_speed）。返回每秒走多少"""
-        try:
-            if not hasattr(self, "_orb"):
-                cv2.setNumThreads(8)
-                import hall_locator
-                self._orb = hall_locator.OrbLocator(os.path.join(BASE_DIR, "test_channel", "survey"))
-            time.sleep(0.3)
-            r0 = self._orb.locate(self.g.frame960())
-            self.g._hold_inner([self.g._k("w")], 1.0, unstick=False)
-            time.sleep(0.3)
-            r1 = self._orb.locate(self.g.frame960())
-        except (cv2.error, ImportError, OSError, ValueError) as e:
-            self.log(f"量速度出错：{e}")
-            return None
-        finally:
-            self.g._hold_inner([self.g._k("s")], 1.2, unstick=False)  # 退回去贴着吧台
-            self.pos = None  # 下一趟先在饮品台重新定位
-        mi = int(self.cfg.get("orb_min_inliers", 20))
-        if not r0 or not r1 or min(r0[2], r1[2]) < mi:
-            self.log(f"量速度（{label}）：定位不够准，作废（内点 {r0[2] if r0 else 0}/{r1[2] if r1 else 0}）")
-            return None
-        v = r0[0] - r1[0]
-        self.log(f"量速度（{label}）：1 秒走了 {v:.2f}（x {r0[0]:.1f}→{r1[0]:.1f}，内点 {r0[2]}/{r1[2]}）")
-        return v if v > 0.5 else None
 
-    def orb_recover(self):
-        """找不到饮品台时用自建的大厅定位（hall_locator.OrbLocator：和不营业时采集的截图比特征点）看看自己在哪。
-        大厅坐标：x 是前后（吧台前约 142，越往餐厅越小），y 是左右（画面右边 y 大；「开始经营」处 y≈138.6，饮品台在吧台左头 y≈131）。
-        常见的走丢：往饮品台滑的时候没看到提示、滑过了头，进了饮品台左边挂画墙前的凹角（y≈126）。
-        这时先往后退离墙面，再往画面右边走回饮品台附近，贴台后短距离往饮品台滑。
-        注意：g.hold 会按「面朝餐厅」对调方向键，这里写的是实际按键，用 g._hold"""
-        try:
-            if not hasattr(self, "_orb"):
-                cv2.setNumThreads(8)  # 只用一部分 CPU，留给用户
-                import hall_locator
-                self._orb = hall_locator.OrbLocator(os.path.join(BASE_DIR, "test_channel", "survey"))
-            r = self._orb.locate(self.g.frame960())
-            if (not r or r[2] < int(self.cfg.get("orb_face_inliers", 35))) and not self.g.boost_active():
-                r = self.orb_face(r)  # 满堂彩期间转四个方向也认不出（加速特效），白花十秒，不转
-        except (cv2.error, ImportError, OSError, ValueError) as e:
-            self.log(f"大厅定位出错：{e}")
-            return False
-        if not r or r[2] < int(self.cfg.get("orb_min_inliers", 20)):
-            # 认不出 = 不在大厅里：多半是往右滑过了饮品台、进了右边的休息区（沙发、茶具），往左原路退回去找
-            self.log(f"大厅定位认不出这里（内点 {r[2] if r else 0}），多半滑过饮品台进了旁边的休息区，往回走")
-            self.g.trace("大厅定位_认不出")
-            # 满堂彩期间画面有加速特效，定位本来就认不出，不能当成「在休息区」往回走（会越走越远）
-            if not self.g.boost_active() and self.g.hold(["a"], 2.5, stop_on=("p_drink",)):
-                self._at("饮品台")
-                self.at_drink = True
-                self.set_origin()
-                self.anchor_fails = 0
-                self.log("往回走到了饮品台（锚点）")
-                return True
-            self._fix_yaw_in_hall()
-            self.pos = None
-            self.depth = 3.0
-            self.pin_counter()
-            seen = self.g.has_prompt("p_drink") or self.counter_slide("d", 1.5, stop_on=("p_drink",), unstick=False)
-            if seen:
-                self._at("饮品台")
-                self.at_drink = True
-                self.set_origin()
-                self.anchor_fails = 0
-                self.log("往回走后找到了饮品台（锚点）")
-                return True
-            return False
-        x, y, n = r
-        self.log(f"大厅定位：x={x:.1f} y={y:.1f}（内点 {n}）")
-        spd = float(self.cfg.get("hall_speed", 4.0))  # 每秒走多少大厅坐标单位（粗估）
-        drink_y = float(self.cfg.get("drink_y", 131.0))
-        if y < drink_y - 2:
-            self.g._hold(["s"], 0.8)  # 实际按 S：从墙前往后退一点
-            self._fix_yaw_in_hall()
-            self.g.trace("大厅定位_退离墙面")
-            # 走完再看一眼：提示常常在刚停下时才出来；已经在饮品台就绝不能再往吧台上顶（会把镜头顶歪、滑进凹角）
-            if (self.g._hold(["d"], max(0.4, min(2.5, (drink_y - y) / spd)), stop_on=("p_drink",))
-                    or self._wait(lambda: self.g.has_prompt("p_drink"), 0.6)):
-                self._at("饮品台")
-                self.at_drink = True
-                self.set_origin()
-                self.anchor_fails = 0
-                self.log("按大厅定位走回了饮品台（锚点）")
-                return True
-            self.g.trace("大厅定位_回到饮品台附近")
-            self.pin_counter()
-            seen = self.g.has_prompt("p_drink") or self.counter_slide("d", 1.5, stop_on=("p_drink",), unstick=False)
-            if seen:
-                self._at("饮品台")
-                self.at_drink = True
-                self.set_origin()
-                self.anchor_fails = 0
-                self.log("按大厅定位走回了饮品台（锚点）")
-                return True
-            return False
-        self._fix_yaw_in_hall()
-        self.pos = None
-        self.depth = 3.0
-        self.pin_counter()
-        seen = self.g.has_prompt("p_drink") or self.counter_slide("d", self.cfg["counter_sweep"], stop_on=("p_drink",), unstick=False)
-        if seen:
-            self._at("饮品台")
-            self.at_drink = True
-            self.set_origin()
-            self.anchor_fails = 0
-            self.log("按大厅定位走回了饮品台（锚点）")
-            return True
-        return False
 
-    def orb_face(self, r0):
-        """视角整个转偏了（看到的是侧墙、门口，横线校正也看不出来）：每次转 90° 和采集的「面朝吧台」截图比一次，
-        转回最能对上的方向（对得上的特征点最多），再用横线细调。返回那个方向上的定位结果"""
-        k = self.cfg["look_px_per_deg"] * self.cfg["yaw_sign"]  # 镜头真正转 1° 要移动的鼠标像素（实测 2000 像素≈180°）
-        res = [r0]
-        for _ in range(3):
-            self.g.look(dx=int(90 * k))
-            time.sleep(0.3)
-            res.append(self._orb.locate(self.g.frame960()))
-        self.g.look(dx=int(90 * k))  # 转满一圈，回到原来的方向
-        n = [r[2] if r else 0 for r in res]
-        best = max(range(4), key=lambda i: n[i])
-        if n[best] < int(self.cfg.get("orb_face_inliers", 35)):
-            # 哪个方向都对不上（不在采集过的大厅范围里）：比出来的差别只是噪声，别乱转，保持原来的方向
-            self.log(f"大厅定位：四个方向对上的特征点 {n}，都不够，不转")
-            return r0
-        self.log(f"大厅定位：四个方向对上的特征点 {n}，转到第 {best} 个方向")
-        if best:
-            self.g.look(dx=int(90 * best * k))
-            time.sleep(0.3)
-        self._fix_yaw_in_hall()
-        return res[best]
 
     def set_origin(self):
         """到了饮品台：坐标归零（原点）"""
@@ -3547,15 +3025,6 @@ class Navigator:
             self.log(f"饮品台前和正对样本只对上 {s0} 个点，转一圈也没找到更像的方向（最好 {best[0]}），不转")
         return best[0] >= good
 
-    def _save_counter(self, img, t):
-        """贴着吧台、往饮品台滑 t 秒就到了：这张画面标成「饮品台右边 t 秒」"""
-        try:
-            d = os.path.join(BASE_DIR, "test_channel", "places")
-            os.makedirs(d, exist_ok=True)
-            name = f"counter_{t:.2f}s_{time.strftime('%m%d_%H%M%S')}.jpg"
-            cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tofile(os.path.join(d, name))
-        except Exception:
-            pass
 
     def save_place(self, label):
         """位置确定的时刻（看到「饮品台」提示、到桌看到自己的桌号牌）存一张画面，攒营业状态下的位置样本，
@@ -3610,180 +3079,13 @@ class Navigator:
         """走到 n 号桌，并用桌号牌确认真的到了；不对就重走，还不对就放弃（不按 F，免得送错桌）。
         所有桌子都从侧面靠过去：现在站在某张桌边就沿中间过道直接走过去；在过道口就直接出发；
         都不是（或者第一次没走对）才回饮品台锚点重新定位"""
-        if self.cfg.get("wang_nav"):
-            return self.wn_go(n)
-        self.target, self.target_done = n, False
-        self.g.abort_walk = False
-        for attempt in range(1 + int(self.cfg["verify_retry"])):
-            if self.use_coords():
-                if attempt > 0:
-                    self.pos = None  # 第一次没对上：坐标可能累积偏了，回饮品台重新定原点
-                p = self._go_table_coords(n)
-            elif attempt == 0 and self.at_table:
-                p = self._go_aisle_from_table(n)
-            elif attempt == 0 and self.at_head:
-                p = self._go_aisle_table(n)
-            else:
-                self.back_to_aisle()  # 重走前先回到过道中间，别从桌边直接斜着走
-                self.at_table = None
-                if not self.anchor():
-                    continue
-                p = self._go_aisle_table(n)
-            if self.target_done:
-                # 路上经过这张桌时已经顺手办完了：就停在这里，不再找位置、不再重复送
-                self.g.abort_walk = False
-                self.at_table = n
-                self._at(f"{n}号桌")
-                self.log(f"{n} 号桌在路上已经顺手办完")
-                return True
-            ok, d = self.locate(n, (self.g.prompt() or p) in TABLE_PROMPTS)
-            if not ok and d and d != n and TABLES[d][0] == TABLES[n][0]:
-                # 同一侧停错了排：按差几排就地往前/往后补走，再靠一次桌
-                p = self._fix_row(n, d) or p
-                ok, d = self.locate(n, (self.g.prompt() or p) in TABLE_PROMPTS)
-            self.last_sign = (d, 0.0)
-            if ok:
-                how = "看到桌号牌" if d == n else "按周围的桌号牌推断"
-                if (d == n or self.cfg["facing_counter"]) and self.servo(n):  # 按标准站位微调（面朝吧台时看不到牌子也先找）
-                    p = self.g.prompt() or p
-                if self.pos is not None:
-                    self.pos[1] = self.cfg["rows"][TABLES[n][1]]  # 确认到了这一排：前后坐标对齐
-                self.log(f"到达 {n} 号桌（{how}），提示：{PROMPTS.get(p, '无')}，坐标 {self._pos_str()}")
-                self.g.trace(f"到{n}号桌")
-                if d == n:
-                    self.save_place(f"table{n}")
-                self._arrive(p in TABLE_PROMPTS)
-                self.at_table = n
-                return True
-            self.at_table = None
-            seen = f"{d} 号桌附近" if d else "没有提示也认不出位置"
-            self.log(f"想去 {n} 号桌，但判断在{seen}，重新走")
-            self.g.trace(f"去{n}号桌没对上")
-        self._at("未知")
-        self.log(f"去 {n} 号桌失败，放弃这次")
-        return False
+        return self.wn_go(n)
 
-    def _go_table_coords(self, n):
-        """按坐标去 n 号桌：回过道 → 沿过道到那一排 → 往桌子那边横移，出现提示就停"""
-        lane, row = TABLES[n]
-        if not self.move_to_row(self.cfg["rows"][row]):
-            return None
-        self.at_head = False
-        self._at(f"{n}号桌")
-        p = self._approach("d" if lane == "right" else "a")
-        return p or self._search()
 
-    def _go_aisle_table(self, n):
-        """从过道口沿中间那排地砖直走到那一排，再横向靠近桌子，出现提示就停。返回看到的提示
-        （不在过道口时，先从饮品台锚点沿吧台滑到过道口）"""
-        lane, row = TABLES[n]
-        if not self.at_head:
-            if self.at_drink:
-                self.fix_yaw(place="drink")  # 出发前在饮品台按参考图摆正
-            done = self.leave_drink()  # 从饮品台出发：先滑一小段离开墙角并校正视角
-            self.counter_slide("a", self.cfg["lane_center"] - done)  # 再贴着吧台滑到中间过道入口
-        self.at_head = False
-        # 先走几步离开吧台（贴着吧台时镜头会被挤歪），停下校正视角，再走完剩下的
-        first = min(self.cfg["yaw_walk"], self.cfg["rows"][row])
-        self.g.hold(["w"], first)
-        self._fix_yaw_in_hall()
-        self.g.hold(["w"], self.cfg["rows"][row] - first)
-        self.depth = self.cfg["rows"][row] + 0.6  # 加上前后微调可能多走的
-        self._fix_yaw_in_hall()  # 横着靠桌之前再校正一次，视角歪了横移会走斜
-        self._at(f"{n}号桌")
-        if self.cfg["top_view"]:
-            self.align(lane)
-        side = "d" if lane == "right" else "a"
-        p = self._approach(side)
-        if not p:
-            p = self._search()
-        return p
 
-    def _go_aisle_from_table(self, n):
-        """从一张桌边直接去另一张桌：退回中间过道 -> 校正视角 -> 前后走到那一排 -> 横向靠桌"""
-        cur = self.at_table
-        self.back_to_aisle()
-        self._fix_yaw_in_hall(place=f"aisle{TABLES[cur][1] + 1}" if cur in TABLES else None)
-        dt = self.cfg["rows"][TABLES[n][1]] - self.cfg["rows"][TABLES[cur][1]]
-        if abs(dt) > 0.05:
-            self.g.hold(["w" if dt > 0 else "s"], abs(dt))
-            self.depth += dt
-        self._at(f"{n}号桌")
-        side = "d" if TABLES[n][0] == "right" else "a"
-        p = self._approach(side)
-        return p or self._search()
 
-    def servo(self, n):
-        """按记录的标准站位微调：让 n 号牌落在画面里记录的坐标上（镜头跟着角色，牌子位置就代表站位）"""
-        if self.cfg["facing_counter"]:
-            return self.servo_fc(n)
-        ref = self.cfg["sign_ref"].get(str(n))
-        if not ref:
-            return None
-        tol, k = self.cfg["servo_tol"], self.cfg["servo_k"]
-        for _ in range(6):
-            pos = self.g.sign_pos(n)
-            if not pos or abs(pos[0] - ref[0]) > 300 or abs(pos[1] - ref[1]) > 200:
-                self.log(f"对齐时找不到合理位置的 {n} 号牌")
-                return False
-            ex, ey = pos[0] - ref[0], pos[1] - ref[1]
-            if abs(ex) <= tol and abs(ey) <= tol:
-                self.log(f"已对齐 {n} 号桌标准站位（偏差 {ex},{ey}）")
-                return True
-            # 牌子偏右 -> 角色往右(D)；牌子偏下 -> 角色往后(S)。镜头跟着角色走，所以是同方向
-            if abs(ex) > tol:
-                key, t = ("d" if ex > 0 else "a"), min(0.5, max(0.05, abs(ex) * k))
-                self.g.hold([key], t, unstick=False)
-                self._track_side(key, t)
-            if abs(ey) > tol:
-                key, t = ("s" if ey > 0 else "w"), min(0.5, max(0.05, abs(ey) * k))
-                self.g.hold([key], t, unstick=False)
-                self.depth += t if key == "w" else -t
-        self.log(f"{n} 号桌对齐 6 次还差一点")
-        return True
 
-    def servo_fc(self, n):
-        """面朝吧台时按演示的标准站位微调：n 号牌落到 sign_ref_fc 记的位置（桌子和长凳交界处，看得全气泡和牌子）。
-        用实际按键：牌子偏右 → 人往右（D）；牌子偏下（人离吧台还近）→ 往外走（S）。
-        最后一排（5、6 号）停得近时牌子在画面最下沿看不到：先往外走一小步再找"""
-        ref = self.cfg["sign_ref_fc"].get(str(n))
-        if not ref:
-            return None
-        tol, k = self.cfg["servo_fc_tol"], self.cfg["servo_fc_k"]
-        miss = 0
-        for _ in range(7):
-            pos = self.g.sign_pos(n)
-            if not pos or abs(pos[0] - ref[0]) > 380:
-                if TABLES[n][1] == 2 and miss < 2:
-                    miss += 1
-                    self.g._hold(["s"], 0.2, unstick=False)
-                    self.depth += 0.2
-                    continue
-                self.log(f"站位微调：看不到 {n} 号牌，不调")
-                return False
-            ex, ey = pos[0] - ref[0], pos[1] - ref[1]
-            if abs(ex) <= tol and abs(ey) <= tol:
-                self.log(f"已到 {n} 号桌标准站位（牌子偏差 {ex},{ey}）")
-                return True
-            if abs(ex) > tol:
-                key, t = ("d" if ex > 0 else "a"), min(0.4, max(0.05, abs(ex) * k))
-                self.g._hold([key], t, unstick=False)
-                self._track_side(OPPOSITE[key], t)  # 面朝吧台时实际 D = 逻辑 a
-            if abs(ey) > tol:
-                key, t = ("s" if ey > 0 else "w"), min(0.4, max(0.05, abs(ey) * k))
-                self.g._hold([key], t, unstick=False)
-                self.depth += t if key == "s" else -t
-        self.log(f"{n} 号桌站位微调 7 次还差一点")
-        return True
 
-    def _track_side(self, key, t):
-        """记下横向净移动，回吧台前退回过道用"""
-        if not self.side:
-            return
-        side, st, slow = (self.side + (False,))[:3]
-        if slow:
-            t /= self.cfg["slow_factor"]  # 这里是正常速度走的，换算成慢走的时长再记
-        self.side = (side, st + t, slow) if key == side else (side, max(0.0, st - t), slow)
 
     def record_ref(self, n):
         """把当前画面里 n 号牌的位置记为 n 号桌的标准站位"""
@@ -3796,96 +3098,11 @@ class Navigator:
         self.log(f"已记录 {n} 号桌标准站位：牌子在 ({pos[0]}, {pos[1]})")
         return True
 
-    def _approach(self, side):
-        """横向靠桌：先固定走一小段（站在过道中间时对面桌子的提示也会出现，不能马上停），再走到出现提示为止。
-        用缓慢行走，不容易冲过头穿过桌子之间的空隙；时长按慢走速度换算，走的距离和正常速度时一样"""
-        f = self._slow_on() if self.cfg["slow_approach"] else 1.0
-        self.g.hold([side], self.cfg["side_min"] / f)
-        moved = self.g.last_moved
-        p = self.g.hold([side], max(0.0, self.cfg["side_max"] - self.cfg["side_min"]) / f, stop_on=TABLE_PROMPTS)
-        # 记下真正横着走了多久（按慢走计），回去时也用慢走原路退回过道
-        self.side = (side, moved + self.g.last_moved, self.g.slow)
-        self.g.set_slow(False)
-        return p
 
-    def _slow_on(self):
-        """切到缓慢行走，返回速度倍数（正常速度时为 1）"""
-        self.g.set_slow(True)
-        return self.cfg["slow_factor"] if self.g.slow else 1.0
 
-    def locate(self, n, has_prompt):
-        """判断现在是不是站在 n 号桌边。号码牌常被顾客、菜、气泡挡住，所以结合看到的其他牌子判断：
-        镜头朝前，站在某一排时只能看到同排对面和前方几排的牌子；看到身后排的牌子说明走过头了。
-        返回 (是否到了, 推测停在哪桌或 None)"""
-        vis = self.g.visible_signs()
-        row = TABLES[n][1]
-        # 面朝吧台时看到的是更靠吧台的几排；把排号反过来算，下面的规则就不用改
-        rowof = (lambda d: -TABLES[d][1]) if self.cfg["facing_counter"] else (lambda d: TABLES[d][1])
-        row = rowof(n)
-        if vis:
-            near, (near_scale, near_score) = max(vis.items(), key=lambda kv: kv[1][0])
-            if near == n:
-                return True, n
-            # 牌子越大越可信；1.0 倍左右的要分数够高（避免把气泡、杂物误认成牌子）
-            if near_scale >= self.cfg["near_scale"] and (near_score >= 0.88 or near_scale >= 1.3):
-                return False, near  # 贴着别的桌子
-        if n in (1, 2):
-            other = 3 - n  # 1、2 号桌在桌子正下方看，自己的牌子约 0.9 倍；看到另一张前排桌的牌子就是停错了
-            if other in vis and vis[other][0] >= 0.85 and vis[other][1] >= 0.88:
-                return False, other
-        if n in vis:
-            # 3-6 号桌到位时自己的牌子至少 1.0 倍；只有 0.8~0.9 倍说明那张桌子还在前面
-            if n in (1, 2) or vis[n][0] >= 0.95:
-                return True, n
-            return False, None
-        behind = [d for d in vis if rowof(d) < row and vis[d][1] >= 0.88]
-        if behind:
-            return False, min(behind, key=lambda d: -vis[d][0])
-        return has_prompt, None
 
-    def _fix_row(self, n, seen):
-        """停在了同一侧别的排（比如想去 5 却在 3 旁边）：先退回过道，按排差前后走，再横向靠桌"""
-        diff = TABLES[n][1] - TABLES[seen][1]
-        self.log(f"停在了 {seen} 号桌，差 {diff} 排，就地补走")
-        self.back_to_aisle()
-        t = abs(diff) * self.cfg["row_gap"]
-        self.g.hold(["w" if diff > 0 else "s"], t)
-        self.depth += t if diff > 0 else -t
-        side = "d" if TABLES[n][0] == "right" else "a"
-        p = self._approach(side)
-        return p or self._search()
 
-    def _go_front_table(self, n):
-        """1、2 号桌离吧台最近：沿吧台滑到桌子正下方，直接往上走到出现提示。返回看到的提示"""
-        self.g.hold(["s", "a"], self.cfg[f"below{n}"])
-        self._at(f"{n}号桌")
-        first = self.cfg["yaw_walk_front"]
-        p = self.g.hold(["w"], first, stop_on=TABLE_PROMPTS)
-        if not p:
-            self._fix_yaw_in_hall()
-            p = self.g.hold(["w"], self.cfg["below_max"] - first, stop_on=TABLE_PROMPTS)
-        self.depth = self.cfg["below_max"]
-        self.side = None  # 回吧台直接按 S 就行，不用退回过道
-        return p
 
-    def retrace(self):
-        """按轨迹记录原路返回：把从原点开始走过的每一段，倒着顺序、反方向再走一遍，回到饮品台附近"""
-        if not self.track:
-            return False
-        total = sum(d for _, d in self.track)
-        self.log(f"按轨迹原路返回（{len(self.track)} 段，共 {total:.1f} 秒）")
-        moves, self.track = list(reversed(self.track)), []
-        self.pos = None  # 返回途中不再记录
-        spent = 0.0
-        for keys, d in moves:
-            back = [OPPOSITE[k] for k in keys]
-            t = d / (0.71 if len(back) > 1 else 1.0)
-            self.g.hold(back, t, unstick=True)
-            spent += t
-            if spent > self.cfg["retrace_max"] or self.g.has_prompt("p_drink"):
-                break
-        self.g.trace("原路返回后")
-        return True
 
     def recover(self):
         """迷路（走出了送餐范围）时回到吧台前"""
@@ -3953,12 +3170,6 @@ class Navigator:
             self._closed_now = self.g.shop_closed()
         return not self._closed_now
 
-    def dishes_ready(self):
-        """吧台上现在摆着几份做好的菜（看菜品图标；认不出就按 0）"""
-        try:
-            return len(self.g.takeable_icons())  # 当原点的凉糕不算
-        except Exception:
-            return 0
 
     def surplus(self):
         """在途的菜 = 正在做的 + 吧台上做好的 = 一共做的 - 已经送出的 - 手上拿着的（手上的算已送出）"""
@@ -4217,11 +3428,6 @@ class Navigator:
         self.g.trace(f"取菜{got}")
         return got
 
-    def rare_elsewhere(self):
-        """面前这盘不是珍馐、但吧台别处有珍馐：先去拿珍馐"""
-        icons = self.g.takeable_icons()
-        here = [r for x, r in icons if abs(x - 480) < 60]
-        return any(r for _, r in icons) and not any(here)
 
     def _bar_hold(self, keys, t, **kw):
         """v72：取菜时沿吧台横走（v97：挪过就取消开局「不推不滑当作在饮品台」的捷径）。饮品台是吧台最左端、菜都摆在它右边：已经在饮品台前或凉糕原点在人右边时不再往左
@@ -4506,7 +3712,7 @@ class Navigator:
                 self.g.press("f")
                 time.sleep(0.6)
                 self.log(f"{n} 号桌：第一下 F 没接上，又按了一次")
-            if self.cfg.get("recv_verify", True) and self.cfg.get("wang_nav"):
+            if self.cfg.get("recv_verify", True):
                 # v79：按完 F 看顶部：这桌还是「老饕」（等接待）就是没接上（11-09 17:35 用户实测 6 号桌站浅了，
                 # 记了「已接待」其实没接上，等 4 秒走了，绕回来又花 19 秒）：往桌子那边靠一点，有提示再按
                 if self._wait(lambda: self.g.table_states().get(n, ("", []))[0] != "laotao", 1.2, step=0.2) is False                         and self.g.table_states().get(n, ("", []))[0] == "laotao":
@@ -4525,7 +3731,7 @@ class Navigator:
             self.serve_after_receive(n)
             self.fix_yaw_after_f()
             return True
-        if self.cfg.get("wang_nav") and self.g.table_states().get(n, ("", []))[0] != "laotao":
+        if self.g.table_states().get(n, ("", []))[0] != "laotao":
             # 这桌已经不在等接待了（刚接待/送齐过，顶部栏刚才还没刷新）：眼前的「上菜」提示多半是身后那排的桌，别乱送
             # （实测接待送齐 3 号后又来一次 receive(3)，对着 5 号的提示「上了 1 样」「上了 0 样」，白耗时间）
             return True
@@ -4538,7 +3744,7 @@ class Navigator:
                 self.fail_until[n] = time.time() + self.cfg["recv_cooldown"]
                 self.pos = None
             return True
-        if self.cfg.get("wang_nav") and self.cfg.get("recv_wait_seat", 3.0) > 0:
+        if self.cfg.get("recv_wait_seat", 3.0) > 0:
             # v56：客人还在走向座位（顶部是「老饕」、桌边没提示）：原地等一会儿再走（12:31 5 号桌走开去补货，回来时已结算）
             wait_s = float(self.cfg.get("recv_wait_seat", 3.0))
             others = [m for m, (s_, _) in self.g.table_states().items() if m != n and s_ in ("laotao", "order")]
@@ -4558,31 +3764,7 @@ class Navigator:
         self.fail_until[n] = time.time() + self.cfg["recv_cooldown"]
         return False
 
-    def read_boards(self):
-        """在看板点（中间过道、第一排桌子之间，刚校正完视角）读一次三块厨房看板的空位（记下时间）。
-        做菜已经改成在料理界面里直接看空位，默认不再读（省掉每趟的停顿和存图）"""
-        if not self.cfg["read_boards"]:
-            return
-        try:
-            time.sleep(0.15)  # 等画面停稳
-            self.board = (self.g.board_free(), time.time())
-            self.log(f"看板空位 {self.board[0]}")
-            self.save_board_shot()
-        except Exception:
-            pass
 
-    def save_board_shot(self):
-        """站在中间过道、离吧台不远时，存一张全分辨率截图：吧台后面的厨房看板（队列空位）看得清，
-        攒够样本后用来做“不开厨房也知道有几个空位”"""
-        if time.time() - getattr(self, "_board_t", 0) < 20:
-            return
-        self._board_t = time.time()
-        try:
-            d = os.path.join(BASE_DIR, "test_channel", "boards")
-            os.makedirs(d, exist_ok=True)
-            cv2.imencode(".png", self.g.frame_full())[1].tofile(os.path.join(d, time.strftime("%m%d_%H%M%S") + ".png"))
-        except Exception:
-            pass
 
     def save_request(self, n):
         """客人点完单时存一张全分辨率截图（气泡里的需求文字看得清），以后用来做读谜语（默认关：存图要半秒）"""
@@ -4943,7 +4125,7 @@ class Navigator:
                 self.read_turned(n)
         self.ensure_drink_known(n, need)
         served = self.serve_here(need, n)
-        if not served and self.cfg.get("wang_nav") and self.cfg.get("deliver_fix_neighbor", True):
+        if not served and self.cfg.get("deliver_fix_neighbor", True):
             # v76：眼前的提示是同侧相邻排那张桌的（11-09 14:35 站在 1 号桌位、提示其实是 3 号桌的，顺手接待了 3 号，
             # 给 1 号的菜递到 3 号「客人还需要饮品，无法提交菜品」）：往自己这排挪一小步再送一次
             d_, _sc = self.g.which_table()
@@ -5068,10 +4250,8 @@ class Navigator:
         self.ep_reset()
         self.sync_inv()
         self.cook()
-        if self.cfg["calib_boost"] and not getattr(self, "v_normal", None) and self.anchor():
-            self.v_normal = self.measure_speed("平时")
         self.wait_first_dishes(end)
-        self.g.passing = None if self.cfg.get("wang_nav") else self._on_pass  # 新走法：路上不顺手办事（会打乱横走记账）
+        self.g.passing = None  # 新走法：路上不顺手办事（会打乱横走记账）
         self.g.watch_over = True
         try:
             while True:
@@ -5139,15 +4319,6 @@ class Navigator:
         self.log("走回吧台准备开新的一局：传送到餐馆门口再走进去")
         return self.teleport_home()
 
-    def maybe_lost(self):
-        """连续找不到饮品台：营业还剩很多时间才提前结束这一局（最后 90 秒结束也拿不回什么，接着试）"""
-        left = self.g.time_left() if hasattr(self.g, "time_left") else None
-        if left is None or left < 90:
-            # 读不到倒计时多半是快结束了（「即将打烊」「营业结束」盖住了），也不提前结束
-            self.log(f"找不到饮品台，但只剩 {left if left is not None else '不到几'} 秒了，不提前结束，接着试")
-            self.anchor_fails = 0
-            return
-        raise RoundLost()
 
     def abort_round(self):
         """走丢了：按 Esc 弹出「提前结束经营」，点确认，让这一局直接进结算"""
@@ -5481,16 +4652,6 @@ class Navigator:
         self.board = (None, 0.0)
         self.target, self.target_done = None, False
 
-    def _click_ui(self, name, desc, timeout=10):
-        pos = None
-        if self._wait(lambda: self.g.find_ui(name) is not None, timeout):
-            pos = self.g.find_ui(name)
-        if not pos:
-            raise RuntimeError(f"开局时没找到「{desc}」")
-        time.sleep(0.4)  # 等按钮出场动画
-        self.g.click(*pos)
-        self.log(f"点击「{desc}」")
-        time.sleep(1.0)
 
     def align_camera_maaend(self):
         """开店前（还有小地图）用 MaaEnd 测镜头朝向，转到正对吧台（88°）。营业时镜头沿用这个朝向，
@@ -5683,15 +4844,9 @@ class Navigator:
         self.g.abort_walk = False
         self.log("满堂彩可以放了：先回饮品台")
         self._firing = True  # 这一趟不做饮品台镜头检查（转一圈要好几秒）
-        if self.cfg.get("wang_nav"):
-            # 新走法：从桌边要先原样退回过道、摆正再回吧台（实测直接往吧台走撞上长凳，回不到饮品台算走丢）
-            if not self.g.has_prompt("p_drink"):
-                self.anchor()
-        else:
-            self.at_table = None
-            self.back_to_aisle()
-            if not self.g.has_prompt("p_drink"):
-                self.anchor()
+        # 新走法：从桌边要先原样退回过道、摆正再回吧台（实测直接往吧台走撞上长凳，回不到饮品台算走丢）
+        if not self.g.has_prompt("p_drink"):
+            self.anchor()
         left0 = self.g.time_left()
         want_fill = (not self.closed and time.time() - self.last_cook > 10
                      and (left0 is None or left0 >= self.cfg["fw_min_left"] + 12 or self.cfg.get("fast_end_cook", True)))
@@ -5922,7 +5077,7 @@ class Navigator:
                 continue
 
             # 2.4 没有能送的、没人等接待：去结账（每局只来 12 位客人，桌子卡在「待结账」可能是原因；v13 试验）
-            if self.cfg.get("do_checkout", True) and self.cfg.get("wang_nav"):
+            if self.cfg.get("do_checkout", True):
                 pay = [m for m, (s_, _) in st.items() if s_ == "pay" and time.time() >= self.fail_until.get(m, 0)]
                 if pay:
                     self.checkout(min(pay, key=lambda m: self._task_key_dist(m, "deliver")))
@@ -5991,66 +5146,20 @@ class Navigator:
         inv = self.sync_inv()
         self.get_dishes(min(max(1, want_dish - inv.count("dish")), 5 - len(inv)))
 
-    def _low_stock(self):
-        """该先回去补货了：手上 ≤2 样，或者一份菜都没有（客人一定会点菜，只拿着饮品去接待很亏）；
-        而且出餐台可能有菜（没在等菜的冷却里）"""
-        inv = self.sync_inv()
-        left = self.g.left_est()
-        if (self.fired() and left is not None and 3 < left < float(self.cfg.get("close_prep_left", 22))
-                and inv.count("drink") < 2 and time.time() - self.last_dish_try > 3):
-            return True  # v43：倒计时 0 一到饮品台就关，之后还有约 25 秒能接客：趁还开着把饮品补到 2 瓶以上
-        if (inv and self.fired() and left is not None and left < self.cfg["end_recv_guard"]
-                and "dish" in inv and any(x != "dish" for x in inv)):
-            return False  # 收尾、已经不做菜了：手上一菜一饮都有就送，不再来回补货
-            # v35：凑不齐一菜一饮时 late_recv_ok 不让接新客人，这里也不让补货 → 以前会空等到结算
-        return ((len(inv) < self.cfg["restock_below"] or "dish" not in inv)
-                and time.time() - self.last_dish_try > self.cfg["dish_retry"])
 
     def route(self, tables):
         """按路线排序：沿中间过道从前排（靠吧台）往后排走，同一排先右后左"""
         return sorted(tables, key=lambda n: (TABLES[n][1], n))
 
-    def set_view(self):
-        """把视角压到最低（俯视）。鼠标只上下移动，压到底后位置固定，每次都一样"""
-        if self.cfg["top_view"] and not self.view_set:
-            self.g.look(1500)
-            self.view_set = True
 
-    def align(self, lane):
-        """俯视画面里找目标一侧最近的桌子，用 W/S 微调到桌子中线和角色平齐"""
-        cy0, tol, k = self.cfg["char_y"], self.cfg["align_tol"], self.cfg["align_k"]
-        for _ in range(8):
-            ts = [t for t in self.g.tables() if (t[0] > 540 if lane == "right" else t[0] < 420)]
-            if not ts:
-                self.log("画面里没找到这一侧的桌子，跳过对齐")
-                return False
-            t = min(ts, key=lambda t: abs(t[1] - cy0))
-            dy = t[1] - cy0
-            if abs(dy) <= tol:
-                return True
-            # 桌子在角色下方（画面靠下）= 走过头了，往回 S；在上方就往前 W
-            self.g.hold(["s" if dy > 0 else "w"], min(0.5, max(0.06, abs(dy) * k)))
-        self.log("对齐 8 次还没对上")
-        return False
 
     def _search(self):
         """靠到桌边还没提示（客人坐在桌子另一头）：先往前小步找，再往后找"""
-        if self.cfg.get("wang_nav"):
-            # 新走法：站位那一步已经按牌子对好、没提示也往桌子挪过了。这里再前后找会留下没记账的位移（还会开关慢走），
-            # 实测之后的桌到桌就走反、走丢
-            time.sleep(0.3)
-            p = self.g.prompt()
-            return p if p in TABLE_PROMPTS else None
-        step, n = self.cfg["search_step"] / self._slow_on(), int(self.cfg["search_steps"])
-        try:
-            for key, times in (("w", n), ("s", n * 2), ("w", n)):  # 前 n 步 -> 后 2n 步 -> 回到原位
-                for _ in range(times):
-                    p = self.g.hold([key], step, stop_on=TABLE_PROMPTS)
-                    if p:
-                        return p
-            return None
-        finally:
-            self.g.set_slow(False)
+        # 新走法：站位那一步已经按牌子对好、没提示也往桌子挪过了。这里再前后找会留下没记账的位移（还会开关慢走），
+        # 实测之后的桌到桌就走反、走丢
+        time.sleep(0.3)
+        p = self.g.prompt()
+        return p if p in TABLE_PROMPTS else None
 
     def back_to_aisle(self):
         """从桌边横向退回中间过道，避免往吧台走时被长凳挡住"""
