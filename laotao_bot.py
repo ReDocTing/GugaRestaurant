@@ -414,7 +414,7 @@ DEFAULT_CONFIG = {
     "hall_lat_speed": 5.0,        # 沿吧台横移每秒走多少大厅坐标（估计）
     "read_boards": False,         # 经过看板点时读厨房看板并存图（做菜已改成在料理界面看空位，默认不读）
     "save_requests": False,       # 客人点单时存全分辨率截图（收集数据用，默认不存）
-    "skip_laotao": [1, 3, 4],     # 这几号老饕点两样菜、界龙肉卷又满足不了这句时压着不送（1 号要咸/鲜/米饭/不花哨的主食、3 号两份甜品、4 号两份汤）
+    "skip_laotao": [1, 3, 4],     # 这几号老饕点两样菜、我们的菜又满足不了这句时压着不送（由 dish_profile 决定，见 DISH_PROFILES）
     "save_places": True,          # 位置确定时存画面（饮品台、到桌看到桌号牌），攒数据自建营业状态下的定位
     "blind_sweep": 2.4,           # 定位认不出、也不知道坐标时，沿吧台往饮品台最多滑几秒
     "face_check": True,           # 在大厅里出发前用营业样本检查镜头是不是转反了
@@ -427,7 +427,8 @@ DEFAULT_CONFIG = {
     "drink_face_good": 45,        # 饮品台前和干净样本对上的点数达到这个就算正对（实测正对 51~127）
     "look_px_per_deg": 11.1,      # 镜头实际转 1° 的鼠标像素（实测 2000≈180°）；yaw_px_per_deg 是「横线倾斜 1°」对应的像素，不是一回事
     "pin_face_check": False,      # 每次退回吧台前查朝向（样本还不够，会误判乱转，先关掉；只在找不到饮品台时才查）
-    "our_dish": "界龙肉卷",       # 我们做的那道菜（用来判断合不合客人的点菜要求）
+    "dish_profile": "蛋糕",       # V2.2：主菜方案（"蛋糕" / "肉卷"），决定下面 our_dish、skip_laotao 和三张识别图，见 DISH_PROFILES
+    "our_dish": "红蕊奶酪蛋糕",   # 我们做的那道菜（用来判断合不合客人的点菜要求；由 dish_profile 决定）
     "rare_hb": 30,                # 物品栏格子左上角黄色角标像素数达到这个算珍馐（全分辨率，待实测校准）
     "log_rare": False,            # 送菜时记下各格的角标像素数（校准用）
     "rare_badge": 40,             # 盘子下方黄色角标像素数达到这个算珍馐
@@ -520,6 +521,25 @@ class FireworksReady(Exception):
     """「开启满堂彩」可以放了：放下当前任务，回饮品台再按 R"""
 
 
+# V2.2：两套主菜方案。游戏里的菜单要换成对应那套（见使用说明）。
+#   蛋糕：红蕊奶酪蛋糕 + 5 道甜品/主食/菜肴/汤各 1 道，1/2/4 号老饕不会来，3 号要的正是蛋糕
+#   肉卷：V2.1 的界龙肉卷方案，行为和 V2.1 一样
+DISH_PROFILES = {
+    "蛋糕": {"our_dish": "红蕊奶酪蛋糕", "skip_laotao": [1, 2, 4], "dish_ok_lines": [],
+            "tpl_card": "card_cake_top.png", "tpl_take": "p_take_cake", "tpl_hb_dish": "hb_cake"},
+    "肉卷": {"our_dish": "界龙肉卷", "skip_laotao": [1, 3, 4], "dish_ok_lines": ["不花哨"],
+            "tpl_card": "card_dish_top.png", "tpl_take": "p_take", "tpl_hb_dish": "hb_dish"},
+}
+
+
+def apply_profile(cfg):
+    """按 dish_profile 填好主菜、压桌名单和三张识别图（料理卡片、取菜提示、物品栏图标）"""
+    if cfg.get("dish_profile") not in DISH_PROFILES:
+        cfg["dish_profile"] = DEFAULT_CONFIG["dish_profile"]
+    cfg.update(json.loads(json.dumps(DISH_PROFILES[cfg["dish_profile"]])))
+    return cfg
+
+
 def load_config():
     cfg = dict(DEFAULT_CONFIG)
     if os.path.exists(CONFIG_PATH):
@@ -528,7 +548,7 @@ def load_config():
                 cfg.update(json.load(f))
         except Exception:
             pass
-    return cfg
+    return apply_profile(cfg)
 
 
 def save_config(cfg):
@@ -565,7 +585,9 @@ class Game:
         self.pass_done = None
         self.last_moved = 0.0  # 上一次 hold 真正在走的秒数（不含路上办事、卡住的时间）
         self.slow = False  # 当前是不是缓慢行走（开局默认正常速度）
-        self.tpl = {k: imread_gray(os.path.join(PIC_DIR, f"{k}.png")) for k in PROMPTS}
+        # 取菜提示是菜名（界龙肉卷 / 红蕊奶酪蛋糕），按主菜方案换图
+        self.tpl = {k: imread_gray(os.path.join(PIC_DIR, f"{cfg.get('tpl_take', 'p_take') if k == 'p_take' else k}.png"))
+                    for k in PROMPTS}
         # 顶部桌位栏：状态文字和点单图标模板（按 1920x1080 原尺寸裁的）
         self.st = {n: imread_gray(os.path.join(PIC_DIR, f"st_{n}.png")) for n in ("laotao", "diancan", "yongcan")}
         self.icons = {n: imread_gray(os.path.join(PIC_DIR, f"ic_{n}.png")) for n in ("dish", "drink")}
@@ -829,7 +851,7 @@ class Game:
         """料理界面里找固定菜的卡片（模板 picture_laotao/card_dish_top.png：卡片上的菜图），返回点击坐标或 None。
         换菜时只要换这张图"""
         if not hasattr(self, "_card"):
-            self._card = cv2.imdecode(np.fromfile(os.path.join(PIC_DIR, "card_dish_top.png"), dtype=np.uint8),
+            self._card = cv2.imdecode(np.fromfile(os.path.join(PIC_DIR, self.cfg.get("tpl_card", "card_dish_top.png")), dtype=np.uint8),
                                       cv2.IMREAD_COLOR)
         img = self.frame_full()
         x0, y0 = 700, 260
@@ -862,6 +884,8 @@ class Game:
         if not hasattr(self, "_hb_tpl"):
             self._hb_tpl = {}
             for k, name in HOTBAR_TPL.items():
+                if k == "dish":
+                    name = self.cfg.get("tpl_hb_dish", name)  # 物品栏里的菜按主菜方案换图
                 path = os.path.join(PIC_DIR, f"{name}.png")
                 if os.path.exists(path):
                     self._hb_tpl[k] = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -3674,7 +3698,7 @@ class Navigator:
                         os.makedirs(d_, exist_ok=True)
                         cv2.imencode(".png", self.g.frame_full())[1].tofile(
                             os.path.join(d_, f"{time.strftime('%m%d_%H%M%S')}_{n}号桌_{self.who.get(n, '?')}号老饕.png"))
-                        self.log(f"{n} 号桌不收界龙肉卷（{self.who.get(n, '?')} 号老饕）：截图存在 test_channel/rejects")
+                        self.log(f"{n} 号桌不收{self.cfg['our_dish']}（{self.who.get(n, '?')} 号老饕）：截图存在 test_channel/rejects")
                     except Exception:
                         pass
                 if n and self.cfg.get("refresh_need", True):

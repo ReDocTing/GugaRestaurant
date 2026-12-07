@@ -1,4 +1,4 @@
-"""咕嘎餐馆 V2.1 —— 缘缘庄「食有老饕」全自动经营（发布版界面）
+"""咕嘎餐馆 V2.2 —— 缘缘庄「食有老饕」全自动经营（发布版界面）
 核心逻辑在 laotao_bot.py（识别、走位、接待、上菜、做菜、满堂彩、结算），这里只是给使用者的界面。"""
 import sys
 
@@ -19,10 +19,47 @@ from tkinter import ttk
 
 import laotao_bot as core
 import record_file
-from laotao_bot import (BASE_DIR, PROMPTS, Game, Navigator, RoundLost, Stopped, load_config,
-                        pydirectinput, save_config)
+from laotao_bot import (BASE_DIR, DISH_PROFILES, PROMPTS, Game, Navigator, RoundLost, Stopped, apply_profile,
+                        load_config, pydirectinput, save_config)
 
-VERSION = "V2.1"
+VERSION = "V2.2"
+
+# V2.2：程序里也能看游戏内设置（菜单、饮品、厨房），拿到 exe 的人照着配就能用。图片在 picture_laotao/guide/
+DRINKS_TEXT = "瓶装霞莓饮（果香）、潮前龙井（茶香）、梨花香茶、大碗碎茶、瓶装脆蔗汁、玉米汁"
+DRINKS_NOTES = ["霞莓饮第一个、潮前龙井第二个不能换：程序在饮品台面板里按固定位置点（左上果香、右上茶香）。"]
+GUIDE = {
+    "蛋糕": {
+        "name": "V2.2 蛋糕方案（主菜选「奶酪蛋糕」）",
+        "menu_img": "menu_v22.jpg", "kitchen_img": "kitchen_v22.jpg",
+        "dishes": "红蕊奶酪蛋糕、雪绵豆沙、酸莓布丁、鲜奶炖蛋、糯米凉糕、手擀素面、茄汁白瓜、莓果甜汤",
+        "menu_notes": [
+            "这 8 道菜不要换：主食、菜肴、汤各只放 1 道，只点两样主食/菜肴/汤的 1、2、4 号老饕就不会来"
+            "（送错会断连击）；甜品里没有「咸」的，3 号老饕点的两样甜品都送蛋糕。",
+            "红蕊奶酪蛋糕是主力菜：程序只做这一道。",
+            "糯米凉糕：开局先做一份放在吧台第一格当定位原点，整局不拿。",
+        ],
+        "kitchen": [("厨房一", "大厨卡缪、大厨赛希", "甜品、珍馐"),
+                    ("厨房二", "大厨萤石、大厨安塔尔", "珍馐、汤羹"),
+                    ("厨房三", "大厨佩丽卡、大厨埃特拉", "菜肴、珍馐")],
+        "kitchen_notes": ["干员不一样也能跑，营业额会有差别；但每个厨房至少要安排 1 名干员，否则开不了局。"],
+    },
+    "肉卷": {
+        "name": "V2.1 肉卷方案（主菜选「界龙肉卷」）",
+        "menu_img": "menu.jpg", "kitchen_img": "kitchen.jpg",
+        "dishes": "界龙肉卷、茄汁白瓜、糯米凉糕、酸辣汤、手擀素面、肉包子、菌菇蒸饺、豌杂拌面",
+        "menu_notes": [
+            "这 8 道菜和顺序都不能改：整套菜单是对照各位老饕的点单要求筛选出来的。",
+            "界龙肉卷是主力菜：程序只做这一道。",
+            "糯米凉糕：开局先做一份放在吧台第一格当定位原点，整局不拿。",
+        ],
+        "kitchen": [("厨房一", "大厨狼卫、大厨别礼", ""),
+                    ("厨房二", "大厨莱万汀、大厨秋栗", ""),
+                    ("厨房三", "大厨余烬、大厨卡缪", "")],
+        "kitchen_notes": ["协助职责：一名带「结账 / 上饮品 / 上菜」的干员；品质把控（所有厨房珍馐产出概率 +8%）。",
+                          "干员不一样也能跑，营业额会有差别；但每个厨房至少要安排 1 名干员，否则开不了局。"],
+    },
+}
+
 
 # ---------- 配色 ----------
 C_BG = "#13151a"
@@ -165,6 +202,7 @@ class App:
         chk = Card(left, "开始前准备")
         chk.pack(fill="x")
         for i, t in enumerate(("游戏窗口化 1920×1080，不要被别的窗口挡住",
+                               "游戏里的菜单、厨房按「运行设置 → 游戏内设置」配好",
                                "人物站在吧台「开始经营」提示旁",
                                "视角转到面朝吧台，开始后别动鼠标"), 1):
             row = tk.Frame(chk.body, bg=C_CARD)
@@ -207,7 +245,26 @@ class App:
             self.mode_btns[m] = b
         self._set_mode(self.mode.get())
 
-        # MaaEnd 回吧台（可选）：用户自己装 MaaEnd，这里选文件夹、打开开关
+        # V2.2：主菜方案（游戏里的菜单要换成对应那套）
+        dr = tk.Frame(st.body, bg=C_CARD)
+        dr.pack(fill="x", pady=(10, 0))
+        tk.Label(dr, text="主菜", bg=C_CARD, fg=C_TEXT, font=f(10)).pack(side="left")
+        self.dish = tk.StringVar(value=self.cfg.get("dish_profile", "蛋糕"))
+        self.dish_btns = {}
+        seg3 = tk.Frame(dr, bg=C_LINE)
+        seg3.pack(side="left", padx=12)
+        for v, t in (("蛋糕", "奶酪蛋糕"), ("肉卷", "界龙肉卷")):
+            b = FlatButton(seg3, t, lambda v=v: self._set_dish(v), C_CARD2, C_MUTED, C_LINE, 10, True, padx=10, pady=4)
+            b.pack(side="left", padx=1, pady=1)
+            self.dish_btns[v] = b
+        FlatButton(dr, "游戏内设置", lambda: self.show_guide(), C_CARD2, C_MUTED, C_LINE, 9, False,
+                   padx=8, pady=3).pack(side="right")
+        self.dish_lbl = tk.Label(st.body, text="", bg=C_CARD, fg=C_MUTED, font=f(8), anchor="w", justify="left",
+                                 wraplength=int(290 * sc))
+        self.dish_lbl.pack(fill="x", pady=(4, 0))
+        self._set_dish(self.dish.get(), save=False)
+
+        # MaaEnd 回吧台（推荐）：用户自己装 MaaEnd，这里选文件夹、打开开关；不装的话每局结束要自己走回吧台
         mx = tk.Frame(st.body, bg=C_CARD)
         mx.pack(fill="x", pady=(10, 0))
         tk.Label(mx, text="MaaEnd", bg=C_CARD, fg=C_TEXT, font=f(10)).pack(side="left")
@@ -228,7 +285,7 @@ class App:
         # ---- 左：小贴士 ----
         tip = Card(left, "小贴士")
         tip.pack(fill="x", pady=(12, 0))
-        for t in ("开始后程序窗口会自动退到游戏后面", "每局结算后自动走回吧台开下一局"):
+        for t in ("开始后程序窗口会自动退到游戏后面", "开了 MaaEnd：每局结算后自动走回吧台开下一局"):
             tk.Label(tip.body, text="·  " + t, bg=C_CARD, fg=C_MUTED, font=f(9), anchor="w").pack(fill="x", pady=1)
 
         # ---- 右：数据 ----
@@ -362,6 +419,96 @@ class App:
             else:
                 b.set_colors(C_CARD2, C_LINE, C_MUTED)
 
+    # ================= 游戏内设置（菜单 / 饮品 / 厨房） =================
+    def show_guide(self, profile=None, tab="菜单"):
+        """打开「游戏内设置」窗口：按主菜方案显示游戏里要配的菜单、饮品和厨房（截图 + 文字）"""
+        profile = profile if profile in GUIDE else self.dish.get()
+        win = getattr(self, "_guide_win", None)
+        if win is None or not win.winfo_exists():
+            win = self._guide_win = tk.Toplevel(self.root)
+            win.configure(bg=C_BG)
+            win.resizable(False, False)
+            try:
+                win.iconphoto(False, *self._icons)
+            except Exception:
+                pass
+        for w in win.winfo_children():
+            w.destroy()
+        win.title(f"游戏内设置 — {GUIDE[profile]['name']}")
+        g = GUIDE[profile]
+        top = tk.Frame(win, bg=C_BG)
+        top.pack(fill="x", padx=16, pady=(14, 6))
+        seg = tk.Frame(top, bg=C_LINE)
+        seg.pack(side="left")
+        for v, t in (("蛋糕", "蛋糕方案（V2.2）"), ("肉卷", "肉卷方案（V2.1）")):
+            b = FlatButton(seg, t, lambda v=v: self.show_guide(v, tab), C_CARD2, C_MUTED, C_LINE, 10, True, padx=10, pady=4)
+            b.pack(side="left", padx=1, pady=1)
+            if v == profile:
+                b.set_colors(C_ACCENT, C_ACCENT2, "#1a1205")
+        seg2 = tk.Frame(top, bg=C_LINE)
+        seg2.pack(side="right")
+        for t in ("菜单", "饮品", "厨房"):
+            b = FlatButton(seg2, t, lambda t=t: self.show_guide(profile, t), C_CARD2, C_MUTED, C_LINE, 10, True, padx=14, pady=4)
+            b.pack(side="left", padx=1, pady=1)
+            if t == tab:
+                b.set_colors(C_ACCENT, C_ACCENT2, "#1a1205")
+        tip = ("程序里「主菜」选的是这套" if profile == self.dish.get()
+               else "注意：程序里「主菜」现在选的不是这套，开跑前要改成一致")
+        tk.Label(win, text=tip, bg=C_BG, fg=C_GREEN if profile == self.dish.get() else C_RED,
+                 font=f(9), anchor="w").pack(fill="x", padx=16)
+        body = Card(win, {"菜单": "菜单：8 道菜（按这个顺序）", "饮品": "饮品：6 种（按这个顺序）", "厨房": "厨房干员（作者的配置）"}[tab])
+        body.pack(fill="both", padx=16, pady=(6, 16))
+        img = {"菜单": g["menu_img"], "饮品": "drinks.jpg", "厨房": g["kitchen_img"]}[tab]
+        self._guide_img = None
+        try:
+            from PIL import Image, ImageTk
+            im = Image.open(os.path.join(BASE_DIR, "picture_laotao", "guide", img)).convert("RGB")
+            w = int(600 * max(1.0, float(self.root.tk.call("tk", "scaling")) / (96 / 72)))
+            if im.width > w:
+                im = im.resize((w, int(im.height * w / im.width)), Image.LANCZOS)
+            self._guide_img = ImageTk.PhotoImage(im)
+            tk.Label(body.body, image=self._guide_img, bg=C_CARD).pack(pady=(4, 8))
+        except Exception:
+            tk.Label(body.body, text=f"（没找到图片 picture_laotao/guide/{img}）", bg=C_CARD, fg=C_MUTED, font=f(9)).pack()
+        wrap = int(600 * max(1.0, float(self.root.tk.call("tk", "scaling")) / (96 / 72)))
+
+        def line(t, fg=C_TEXT, size=10, bold=False):
+            tk.Label(body.body, text=t, bg=C_CARD, fg=fg, font=f(size, bold), anchor="w", justify="left",
+                     wraplength=wrap).pack(fill="x", pady=1)
+        if tab == "菜单":
+            line(g["dishes"], C_ACCENT, 11, True)
+            for t in g["menu_notes"]:
+                line("·  " + t, C_MUTED, 9)
+        elif tab == "饮品":
+            line(DRINKS_TEXT, C_ACCENT, 11, True)
+            for t in DRINKS_NOTES:
+                line("·  " + t, C_MUTED, 9)
+        else:
+            for k, ops, bonus in g["kitchen"]:
+                line(f"{k}：{ops}" + (f"（加成：{bonus}）" if bonus else ""), C_TEXT, 10, True)
+            for t in g["kitchen_notes"]:
+                line("·  " + t, C_MUTED, 9)
+        win.lift()
+
+    def _set_dish(self, v, save=True):
+        """主菜方案：蛋糕（V2.2）/ 肉卷（V2.1）。游戏里的 8 道菜要换成对应那套"""
+        if v not in DISH_PROFILES:
+            v = "蛋糕"
+        self.dish.set(v)
+        for k, b in self.dish_btns.items():
+            if k == v:
+                b.set_colors(C_ACCENT, C_ACCENT2, "#1a1205")
+            else:
+                b.set_colors(C_CARD2, C_LINE, C_MUTED)
+        self.dish_lbl.configure(text=("游戏菜单、厨房配蛋糕那套，点「游戏内设置」看" if v == "蛋糕"
+                                      else "游戏菜单、厨房配肉卷那套（V2.1），点「游戏内设置」看"))
+        if getattr(self, "_guide_win", None) is not None and self._guide_win.winfo_exists():
+            self.show_guide(v)
+        self.cfg["dish_profile"] = v
+        apply_profile(self.cfg)
+        if save:
+            save_config(self.cfg)
+
     def _maa_dir_ok(self, d):
         return bool(d) and not core.maaend_check_dir(d)
 
@@ -387,13 +534,13 @@ class App:
     def _show_maa(self):
         d = self.cfg.get("maaend_dir") or ""
         if not d:
-            txt, col = "可选：装了 MaaEnd 就选它的文件夹再打开，\n回吧台更稳；不装也能正常用", C_MUTED
+            txt, col = "推荐装 MaaEnd，选它的文件夹再打开：每局结束自动\n走回吧台；不装的话每局结束要自己走回吧台", C_ACCENT
         elif not self._maa_dir_ok(d):
             txt, col = f"这个文件夹不是 MaaEnd，请重新选：\n{d}", C_RED
         elif self.cfg.get("use_maaend"):
             txt, col = f"✓ 已开启：回吧台、开店前校准视角用 MaaEnd\n{d}", C_GREEN
         else:
-            txt, col = f"已选好文件夹，打开开关才会用：\n{d}", C_MUTED
+            txt, col = f"已选好文件夹，打开开关才会用（不开要自己走回吧台）：\n{d}", C_MUTED
         self.maa_lbl.configure(text=txt, fg=col)
 
     def _pick_maa_dir(self, turn_on=True):
@@ -423,6 +570,8 @@ class App:
         if self.worker and self.worker.is_alive():
             return
         self.cfg["business_mode"] = self.mode.get()
+        self.cfg["dish_profile"] = self.dish.get()
+        apply_profile(self.cfg)
         save_config(self.cfg)
         rounds = self.rounds.get()
         self.stop_event.clear()
