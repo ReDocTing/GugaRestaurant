@@ -32,7 +32,7 @@ Download `GugaRestaurant_V2.2.zip` (user build, about 200MB) from **[Releases](.
 
 ## In-game setup (menu and kitchen)
 
-The program was built around the author's setup. With a different one it may misrecognize things or click the wrong item. V2.2 has two setups: **whichever main dish (主菜) you pick in the program, use that menu in the game**. You can also click **游戏内设置** (In-game setup) under 「运行设置」 in the program window to see the menu, drink and kitchen screenshots below.
+The program was built around the author's setup. With a different one it may misrecognize things or click the wrong item. V2.2 has two setups: **whichever main dish (主菜) you pick in the program, use that menu in the game**. The program also shows the menu, drink and kitchen screenshots below: they pop up the first time you open it, and afterwards click the **查看游戏内设置** (View in-game setup) button under 「开始前准备」 (or **游戏内设置** under 「运行设置」).
 
 | 「主菜」 in the program | In-game menu | Notes |
 |---|---|---|
@@ -119,7 +119,7 @@ If MaaEnd isn't set up properly, the folder is wrong, or it fails to reach the c
 - New V2.2 cheesecake menu: one staple, one main course, one soup and five desserts. Guests No. 1, 2 and 4 (two-dish orders) don't come, and both desserts guest No. 3 orders are served as cheesecake
 - Measured (cheesecake setup, trial business mode, 5 rounds in a row): revenue 5873 / 5768 / 5577 / 5996 / 5602, average 5763; every guest who came was fully served (15 tables in 3 rounds; only 14 guests came in the other 2); the full-house bonus started with 115–145 s left; never got lost, no guest left behind
 - The MaaEnd hint under 「运行设置」 now recommends installing it: without it you walk back to the counter yourself after each round
-- The in-game setup is shown inside the program: click 「游戏内设置」 under 「运行设置」 to see the menu, drinks and kitchen for the chosen main dish (screenshots + text), so anyone who gets the exe can set the game up
+- The in-game setup is shown inside the program (it pops up the first time; there's a prominent 「查看游戏内设置」 button under 「开始前准备」) and shows the menu, drinks and kitchen for the chosen main dish (screenshots + text), so anyone who gets the exe can set the game up
 - Recipe data completed to all 44 dishes (`menu/dishes.json`, with ingredients and tags)
 - The meat-roll setup behaves the same as in V2.1
 

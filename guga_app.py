@@ -154,6 +154,8 @@ class App:
         self._load_history()
         self.root.after(100, self.poll)
         self.root.after(800, self.watch_game)
+        if not self.cfg.get("guide_seen"):
+            self.root.after(1200, self._first_guide)  # 第一次打开：自动弹出游戏内设置，照着配菜单和厨房
 
     # ================= 界面 =================
     def _build(self):
@@ -202,13 +204,17 @@ class App:
         chk = Card(left, "开始前准备")
         chk.pack(fill="x")
         for i, t in enumerate(("游戏窗口化 1920×1080，不要被别的窗口挡住",
-                               "游戏里的菜单、厨房按「运行设置 → 游戏内设置」配好",
+                               "游戏里的菜单、饮品、厨房按作者的配置配好",
                                "人物站在吧台「开始经营」提示旁",
                                "视角转到面朝吧台，开始后别动鼠标"), 1):
             row = tk.Frame(chk.body, bg=C_CARD)
             row.pack(fill="x", pady=3)
             tk.Label(row, text=str(i), bg=C_CARD2, fg=C_ACCENT, font=f(9, True), width=2).pack(side="left")
-            tk.Label(row, text=t, bg=C_CARD, fg=C_TEXT, font=f(9), anchor="w", wraplength=int(260 * sc), justify="left").pack(side="left", padx=8)
+            tk.Label(row, text=t, bg=C_CARD, fg=C_ACCENT if i == 2 else C_TEXT, font=f(9, i == 2), anchor="w",
+                     wraplength=int(260 * sc), justify="left").pack(side="left", padx=8)
+        # V2.2：游戏内设置要醒目：别人拿到 exe 第一件事就是照着配菜单和厨房
+        FlatButton(chk.body, "☰  查看游戏内设置（菜单 · 饮品 · 厨房）", lambda: self.show_guide(), C_CARD2, C_ACCENT, "#3a2f22",
+                   11, True, pady=7, highlightthickness=1, highlightbackground=C_ACCENT).pack(fill="x", pady=(8, 0))
         det = tk.Frame(chk.body, bg=C_CARD2)
         det.pack(fill="x", pady=(8, 0))
         self.game_lbl = tk.Label(det, text="● 正在找游戏窗口…", bg=C_CARD2, fg=C_MUTED, font=f(9, True), anchor="w")
@@ -257,9 +263,9 @@ class App:
             b = FlatButton(seg3, t, lambda v=v: self._set_dish(v), C_CARD2, C_MUTED, C_LINE, 10, True, padx=10, pady=4)
             b.pack(side="left", padx=1, pady=1)
             self.dish_btns[v] = b
-        FlatButton(dr, "游戏内设置", lambda: self.show_guide(), C_CARD2, C_MUTED, C_LINE, 9, False,
+        FlatButton(dr, "游戏内设置", lambda: self.show_guide(), C_ACCENT, "#1a1205", C_ACCENT2, 9, True,
                    padx=8, pady=3).pack(side="right")
-        self.dish_lbl = tk.Label(st.body, text="", bg=C_CARD, fg=C_MUTED, font=f(8), anchor="w", justify="left",
+        self.dish_lbl = tk.Label(st.body, text="", bg=C_CARD, fg=C_ACCENT, font=f(9), anchor="w", justify="left",
                                  wraplength=int(290 * sc))
         self.dish_lbl.pack(fill="x", pady=(4, 0))
         self._set_dish(self.dish.get(), save=False)
@@ -420,6 +426,11 @@ class App:
                 b.set_colors(C_CARD2, C_LINE, C_MUTED)
 
     # ================= 游戏内设置（菜单 / 饮品 / 厨房） =================
+    def _first_guide(self):
+        self.show_guide()
+        self.cfg["guide_seen"] = True
+        save_config(self.cfg)
+
     def show_guide(self, profile=None, tab="菜单"):
         """打开「游戏内设置」窗口：按主菜方案显示游戏里要配的菜单、饮品和厨房（截图 + 文字）"""
         profile = profile if profile in GUIDE else self.dish.get()
